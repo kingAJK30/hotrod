@@ -95,6 +95,7 @@ impl Action {
                     if about.is_empty() { "Read the system logs".into() } else { format!("Read the system logs about {}", about.join(", ")) }
                 }
                 Probe::Audio => "Check the sound devices".into(),
+                Probe::Path { path } => format!("Check what is at {}", s(path)),
             },
             Action::Audio { device, change, .. } => match change {
                 AudioChange::Default => format!("Play sound through {device}"),

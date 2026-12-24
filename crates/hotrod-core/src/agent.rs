@@ -14,7 +14,7 @@ use crate::approval::{Verdict, interpret};
 use crate::command::Shell;
 use crate::files::{ApplyError, Files, Prepared, Undo};
 use crate::guard::{planted, redact};
-use crate::hidden::show;
+use crate::hidden::{absolute, real, show};
 use crate::model::{Cleaner, Message, Model, Reply, Request, Role};
 use crate::policy::{Ruling, judge};
 use crate::store::Store;
@@ -47,6 +47,8 @@ impl Default for Limits {
     }
 }
 
+/// Steps in a row that only look, before the model has to act or answer.
+const MAX_LOOKS: usize = 10;
 /// Longest tool result the model is given.
 const MAX_RESULT: usize = 12_000;
 
@@ -62,9 +64,11 @@ Use run_as_root only when nothing else can do it. On NixOS, a lasting change to 
 If the cause is physical, such as a device that is not detected, no command will fix it: tell the user what to do.
 Use remember for lasting facts that will help later, such as where a project is, a preference, or a fix that worked. Do not remember one-off details.
 What you cannot do yet: see or arrange windows, open apps, or search files by meaning.
-When you know the answer, stop using tools and reply in plain language, in a few sentences.";
+When something has stopped and the user wants it back, start it again first, and look deeper only if that fails.
+As soon as the evidence explains the problem, stop looking: make the fix, or answer. You do not need to rule out everything else. When you know the answer, stop using tools and reply in plain language, in a few sentences.";
 
-fn tools() -> Vec<Value> {
+/// After too much looking, only the tools that do something are left.
+fn tools(search: bool, act: bool) -> Vec<Value> {
     let text = |d: &str| json!({ "type": "string", "description": d });
     let list = |d: &str| json!({ "type": "array", "items": { "type": "string" }, "description": d });
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
@@ -83,11 +87,13 @@ fn tools() -> Vec<Value> {
         tool("run_command", "Run a bash command that has to change files or use the network, such as a build or a download. Ask for as little access as possible. Use the file tools for simple changes.",
             json!({ "command": text("the command"), "folder": text("the folder to run it in, and the only one it can see. Leave out if it needs none of the user's files"), "write": list("folders or files it may change; leave empty if none"),
                 "network": { "type": "boolean", "description": "whether it needs the network" }, "reason": text("why, in one sentence") }), &["command", "reason"]),
+        tool("check_path", "Whether a path exists anywhere on this computer, with its kind, owner, permissions and the names inside a folder. Use this, not the shell, for places outside the home folder such as /srv, /mnt or /var.",
+            json!({ "path": text("the path") }), &["path"]),
         tool("system_status", "Memory, processor and disk use, with memory and processor use added up per application.", json!({}), &[]),
         tool("service_status", "The state of a systemd service, system or user, with its latest log lines. Without a name: everything that has failed.",
-            json!({ "name": text("such as pipewire.service") }), &[]),
+            json!({ "name": text("such as pipewire.service, or a word from its name or description") }), &[]),
         tool("read_logs", "Recent system log lines, newest last. All filters are optional.",
-            json!({ "contains": text("text to look for"), "unit": text("only this service"), "since": text("such as '1 hour ago', 'today' or '2026-01-31 09:00'"),
+            json!({ "contains": text("words to look for; separate alternatives with |"), "unit": text("only this service"), "since": text("such as '1 hour ago', 'today' or '2026-01-31 09:00'"),
                 "problems_only": { "type": "boolean", "description": "only warnings and errors" }, "previous_boot": { "type": "boolean", "description": "look at the time before the last restart" } }), &[]),
         tool("audio_status", "Sound outputs and inputs, the default ones, volumes, mutes and streams, with recent log lines about sound and USB.", json!({}), &[]),
         tool("set_audio", "Change a sound output: make it the default, set its volume, or mute or unmute it. Give one change per call.",
@@ -97,10 +103,13 @@ fn tools() -> Vec<Value> {
             json!({ "action": { "type": "string", "enum": ["start", "stop", "restart"] }, "name": text("the service") }), &["action", "name"]),
         tool("run_as_root", "Run a command as root. The user approves it and enters their password.", json!({ "command": text("the command, without sudo"), "reason": text("why, in one sentence") }), &["command", "reason"]),
         tool("web_search", "Search the web. Never include private details in the query.", json!({ "query": text("what to search for") }), &["query"]),
-        tool("open_page", "Read one web page.", json!({ "url": text("the full address") }), &["url"]),
+        tool("open_page", "Read one web page. Use an address you know or were given, starting with the project's own site.", json!({ "url": text("the full address") }), &["url"]),
         tool("remember", "Save a lasting fact for later conversations.", json!({ "fact": text("one short, complete sentence") }), &["fact"]),
         tool("forget", "Remove something remembered.", json!({ "number": { "type": "integer", "description": "the number of the memory" } }), &["number"]),
-    ]
+    ].into_iter().filter(|t| {
+        let name = t["name"].as_str().unwrap_or_default();
+        (search || name != "web_search") && !(act && ["shell", "read_files", "check_path", "system_status", "service_status", "read_logs", "audio_status"].contains(&name))
+    }).collect()
 }
 
 /// Holds the model while a task is using it, and gives it up during approvals and commands.
@@ -206,6 +215,8 @@ impl Run<'_> {
         messages.push(Message::new(Role::User, prompt));
 
         let (mut busy, mut stuck) = (Duration::ZERO, 0);
+        // Steps since something last changed, and what `version` was then.
+        let (mut looks, mut version) = (0, self.version);
         for step in 1..=a.limits.steps {
             let out_of_time = busy > a.limits.time;
             let last = step == a.limits.steps || out_of_time || stuck >= 2;
@@ -216,7 +227,7 @@ impl Run<'_> {
             shorten(&mut messages, a.limits.context_tokens);
             self.turn.take().await;
             let start = Instant::now();
-            let reply = self.ask_model(&messages, if last { vec![] } else { tools() }).await?;
+            let reply = self.ask_model(&messages, if last { vec![] } else { tools(a.system.search_url("x").is_ok(), looks >= MAX_LOOKS) }).await?;
             busy += start.elapsed();
 
             if last || reply.calls.is_empty() {
@@ -238,12 +249,19 @@ impl Run<'_> {
                 } else {
                     "You already did exactly this, and the result is the same. Use what you have, or answer the user.".into()
                 };
+                if looks + 1 >= MAX_LOOKS {
+                    result.push_str("\n\n[Hotrod: that was enough looking. The tools for looking are gone now. Make the fix, or answer with what you know.]");
+                } else if looks >= 4 && looks % 2 == 0 {
+                    result.push_str("\n\n[Hotrod: you have looked several times. If you can already explain this, fix it or answer now.]");
+                }
                 if a.limits.steps - step <= 3 {
                     result.push_str("\n\n[Hotrod: almost out of steps. Finish now.]");
                 }
                 messages.push(Message { answers: Some((call.id, call.name)), ..Message::new(Role::Tool, result) });
             }
             stuck = if fresh { 0 } else { stuck + 1 };
+            looks = if self.version == version { looks + 1 } else { 0 };
+            version = self.version;
         }
         Ok((Stop::StepLimit, self.fallback()))
     }
@@ -314,6 +332,16 @@ impl Run<'_> {
         };
         let folder = || files.resolve(args["folder"].as_str().filter(|f| !f.trim().is_empty()).unwrap_or("~"));
         Ok(match name {
+            "shell" | "run_command" if better_tool(&text("command")?).is_some() => {
+                bail!("the shell is isolated, so this would show nothing about the computer. Use {} instead.", better_tool(&text("command")?).unwrap_or_default());
+            }
+            "shell" if unseen_path(&text("command")?).is_some() => {
+                bail!("the shell cannot see {}, so it would wrongly look missing. Use check_path instead.", unseen_path(&text("command")?).unwrap_or_default());
+            }
+            "check_path" => {
+                let path = real(&absolute(files.home(), &text("path")?));
+                Action::Look { probe: Probe::Path { path: if path.starts_with(files.home()) { files.resolve(&text("path")?)? } else { path } } }
+            }
             "shell" => Action::Command { command: text("command")?, folder: Some(folder()?), write: vec![], network: false, reason: String::new() },
             "run_command" => {
                 let command = text("command")?;
@@ -646,6 +674,26 @@ impl Run<'_> {
     }
 }
 
+/// The tool that does what a command tries to do but cannot, inside the sandbox.
+fn better_tool(command: &str) -> Option<&'static str> {
+    command.split(['|', ';', '&', '\n', '(']).find_map(|part| match part.split_whitespace().next()? {
+        "systemctl" | "service" | "crontab" => Some("service_status or control_service"),
+        "journalctl" | "dmesg" => Some("read_logs"),
+        "pactl" | "wpctl" | "pw-cli" | "pw-dump" | "pw-top" | "amixer" | "aplay" | "lsusb" => Some("audio_status or set_audio"),
+        "ps" | "top" | "htop" | "free" | "pgrep" | "pidof" | "uptime" | "df" | "lsblk" => Some("system_status"),
+        "mount" | "findmnt" => Some("check_path"),
+        _ => None,
+    })
+}
+
+/// A place a command names that exists on the computer but not in the sandbox.
+fn unseen_path(command: &str) -> Option<&str> {
+    command.split(|c: char| c.is_whitespace() || "'\"=;|&<>()".contains(c)).find(|w| {
+        ["/srv", "/mnt", "/media", "/var", "/run", "/sys", "/boot", "/root"].iter().any(|p| w.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')))
+            && !w.starts_with("/run/current-system")
+    })
+}
+
 /// Nothing but rm and mv of named files, which the file tools do better.
 fn only_moves_or_deletes(command: &str) -> bool {
     let simple = |part: &str| {
@@ -722,6 +770,15 @@ mod tests {
         for c in ["rm -r build", "rm *.o", "make && rm a", "mv a $(date)", ""] {
             assert!(!only_moves_or_deletes(c), "{c}");
         }
+    }
+
+    #[test]
+    fn points_to_the_tool_that_works() {
+        assert_eq!(better_tool("cd x && journalctl -u a | tail"), Some("read_logs"));
+        assert_eq!(better_tool("ps aux | grep fire"), Some("system_status"));
+        assert_eq!(better_tool("grep -r systemctl ."), None);
+        assert_eq!(unseen_path("ls -d '/srv/disk' && x"), Some("/srv/disk"));
+        assert_eq!(unseen_path("cat /etc/hosts ./var/x /variable"), None);
     }
 
     #[test]

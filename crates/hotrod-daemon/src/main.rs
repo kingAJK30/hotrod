@@ -76,7 +76,7 @@ async fn main() -> Result<()> {
         Agent {
             model: server.clone(),
             shell,
-            system: Arc::new(Desktop::new(home.clone(), config.web.search)?),
+            system: Arc::new(Desktop::new(home.clone(), config.web)?),
             files: Files::new(home, hidden, data.join("backups")),
             store,
             limits: Limits { context_tokens: config.model.context, think: config.model.thinking, ..Limits::default() },

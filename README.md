@@ -2,7 +2,7 @@
 
 A local-first AI agent for Linux desktops. You ask in plain language and it does the work, asking first when an action is risky. The model runs on your own computer.
 
-**Early days.** Hotrod can read, search and change files, and run sandboxed commands. It cannot yet see running programs, services, logs or sound, or act as root. See [the plan](docs/PLAN.md).
+**Early days.** Hotrod can work with files, run sandboxed commands, look at memory, services, logs and sound, open web pages, remember facts, and act as root with your password. It cannot yet open apps, see windows or search files by meaning. See [the plan](docs/PLAN.md).
 
 ## Try it
 
@@ -29,6 +29,12 @@ All optional, in `~/.config/hotrod/config.toml`:
     keep_loaded = "10m"              # how long Ollama keeps the model in GPU memory
     # key_variable = "MY_API_KEY"    # the variable that holds the key, if the server needs one
 
+    [web]
+    # Web search is off until you choose a service that allows it. A SearXNG of your own, for example:
+    # search = "http://127.0.0.1:8888/search?format=json&q={query}"
+    # key_header = "X-Subscription-Token"   # for services with a key, such as Brave Search
+    # key_variable = "SEARCH_KEY"
+
 If the model server is on another computer, your requests and any files Hotrod reads are sent there.
 
 ## Safety
@@ -36,6 +42,8 @@ If the model server is on another computer, your requests and any files Hotrod r
 - Commands run in a sandbox that can only read one folder. Anything more is shown to you first, and the sandbox enforces it.
 - Keys, password stores, browser profiles and files such as `.env` are hidden from it.
 - Code and config changes show the exact diff and wait for your yes. An unclear reply is never a yes.
+- Root commands need your yes and then your password, every time. They run outside the sandbox, and stopping the task does not stop them.
+- Web pages show the exact address first. Hotrod does not open addresses on your own network.
 - File changes are backed up for 30 days: `hotrod undo`.
 
 Known limits: files are recognised as secret by their name and place, not by content. Commands have no memory limit, only a time limit.
@@ -44,6 +52,10 @@ Known limits: files are recognised as secret by their name and place, not by con
 
     nix develop
     cargo test
-    cargo test -p hotrod-daemon --test live -- --ignored --nocapture   # against the real model
+    cargo test -p hotrod-daemon --test live -- --ignored --nocapture   # reading approvals, with the real model
+    nix flake check                                                    # the password prompt, in a VM
+    nix run .#tasks                                                    # the task list, in a VM with the real model
+
+Tasks live in [tests/tasks/tasks.toml](tests/tasks/tasks.toml). `HOTROD_ONLY="ram failing-test"` picks some, and `HOTROD_RUNS=5` repeats them.
 
 Licence: MIT.

@@ -1,5 +1,7 @@
 //! What Hotrod needs from the computer beyond files and sandboxed commands.
 
+use std::path::PathBuf;
+
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -16,6 +18,8 @@ pub enum Probe {
     Services { name: Option<String> },
     Logs { contains: Option<String>, unit: Option<String>, since: Option<String>, problems_only: bool, previous_boot: bool },
     Audio,
+    /// What is at a path: its kind, owner and the names inside, but no contents.
+    Path { path: PathBuf },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

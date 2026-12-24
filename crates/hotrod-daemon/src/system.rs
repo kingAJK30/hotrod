@@ -21,22 +21,37 @@ use reqwest::Url;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+use crate::config::WebConfig;
+
 pub struct Desktop {
     home: PathBuf,
-    search: String,
+    web: WebConfig,
+    key: Option<(String, String)>,
 }
 
 const LOG_LINES: usize = 120;
+const NO_LINES: &str = "No matching log lines.";
 const MAX_PAGE: usize = 3 * 1024 * 1024;
 const ROOT_LIMIT: Duration = Duration::from_secs(600);
 
 impl Desktop {
-    /// `search` is an address with `{query}` in it.
-    pub fn new(home: PathBuf, search: String) -> Result<Self> {
-        if !search.contains("{query}") {
-            bail!("the search address must contain {{query}}");
+    pub fn new(home: PathBuf, web: WebConfig) -> Result<Self> {
+        if let Some(s) = &web.search {
+            web_host(s).map_err(anyhow::Error::msg)?;
+            if !s.split(['?', '#']).nth(1).is_some_and(|q| q.contains("{query}")) {
+                bail!("the search address must have {{query}} after a question mark");
+            }
         }
-        Ok(Self { home, search })
+        let key = match (&web.key_header, &web.key_variable) {
+            (Some(h), Some(v)) => Some((h.clone(), std::env::var(v).with_context(|| format!("{v} is not set"))?)),
+            _ => None,
+        };
+        Ok(Self { home, web, key })
+    }
+
+    /// Whether this is a search the user set up, which may be on this computer and may need a key.
+    fn is_search(&self, url: &str) -> bool {
+        self.web.search.as_ref().and_then(|s| s.split("{query}").next()).is_some_and(|start| url.starts_with(start))
     }
 }
 
@@ -79,6 +94,12 @@ impl System for Desktop {
         match probe {
             Probe::Usage => usage().await,
             Probe::Audio => audio().await,
+            Probe::Path { path } => {
+                let path = path.clone();
+                // A network drive that is gone can block for a long time.
+                let look = tokio::task::spawn_blocking(move || what_is_at(&path));
+                tokio::time::timeout(Duration::from_secs(10), look).await.context("that place does not answer; it may be a drive that is gone")??
+            }
             Probe::Services { name: None } => {
                 let mut out = String::new();
                 for (scope, what) in [("--system", "System"), ("--user", "User")] {
@@ -91,7 +112,7 @@ impl System for Desktop {
             Probe::Logs { contains, unit, since, problems_only, previous_boot } => {
                 let mut args: Vec<String> = vec![format!("--boot={}", if *previous_boot { "-1" } else { "0" })];
                 if let Some(c) = contains {
-                    args.extend([format!("--grep={}", regex::escape(c)), "--case-sensitive=no".into()]);
+                    args.extend([format!("--grep={}", any_of(c)), "--case-sensitive=no".into()]);
                 }
                 if let Some(u) = unit {
                     let u = unit_name(u)?;
@@ -103,7 +124,13 @@ impl System for Desktop {
                 if *problems_only {
                     args.push("--priority=warning".into());
                 }
-                logs(&args).await
+                let found = logs(&args).await?;
+                if *problems_only && found == NO_LINES {
+                    // Many programs report trouble as ordinary lines, so "nothing" would mislead.
+                    args.retain(|a| a != "--priority=warning");
+                    return Ok(format!("Nothing is marked as a warning or error. All matching lines:\n{}", logs(&args).await?));
+                }
+                Ok(found)
             }
         }
     }
@@ -171,11 +198,12 @@ impl System for Desktop {
         if query.is_empty() {
             bail!("the search is empty");
         }
-        Ok(self.search.replace("{query}", &query))
+        Ok(self.web.search.as_ref().context("no search service is set up")?.replace("{query}", &query))
     }
 
     async fn fetch(&self, url: &str) -> Result<String> {
-        fetch(url).await
+        let search = self.is_search(url);
+        fetch(url, search, self.key.as_ref().filter(|_| search)).await
     }
 }
 
@@ -187,26 +215,97 @@ fn nixos_config(home: &Path) -> Option<PathBuf> {
     std::iter::once(PathBuf::from("/etc/nixos")).chain(near).chain(config).find(|d| system(d)).and_then(|d| d.canonicalize().ok())
 }
 
-async fn service_status(name: &str) -> Result<String> {
-    let unit = unit_name(name)?;
-    let mut out = String::new();
-    for (scope, what) in [("--system", "System service"), ("--user", "User service")] {
-        let (state, _) = run("systemctl", &[scope, "show", "--property=LoadState", "--value", "--", &unit]).await?;
-        if state.trim() != "not-found" {
-            out.push_str(&format!("{what}:\n{}\n", run("systemctl", &[scope, "status", "--no-pager", "--full", "--lines=20", "--", &unit]).await?.0));
+fn what_is_at(path: &Path) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let there = path.ancestors().skip(1).find(|p| p.exists()).unwrap_or(Path::new("/"));
+            return Ok(format!("{} does not exist. The nearest folder that does is {}.", path.display(), there.display()));
         }
+        Err(e) => return Ok(format!("{} cannot be checked: {e}", path.display())),
+    };
+    let kind = if meta.is_dir() { "a folder" } else if meta.is_file() { "a file" } else { "something other than a file or folder" };
+    let users = fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let owner = users.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.get(2)?.parse() == Ok(meta.uid())).then(|| f[0].to_owned())
+    }).unwrap_or_else(|| meta.uid().to_string());
+    let mut out = format!("{} is {kind}, owned by {owner}, permissions {:o}, {} bytes.", path.display(), meta.mode() & 0o7777, meta.len());
+    if mounts_at(path) {
+        out.push_str(" A drive or file system is mounted here.");
     }
-    if out.is_empty() {
-        let stem = unit.split(['.', '@']).next().unwrap_or(&unit).to_owned();
-        out = format!("There is no service called {unit}.");
-        for scope in ["--system", "--user"] {
-            let (near, _) = run("systemctl", &[scope, "list-units", "--all", "--plain", "--no-legend", "--no-pager", &format!("*{stem}*")]).await?;
-            if !near.trim().is_empty() {
-                out.push_str(&format!("\nSimilar ({}):\n{near}", &scope[2..]));
+    if meta.is_dir() {
+        match fs::read_dir(path) {
+            Err(e) => out.push_str(&format!(" Its contents cannot be listed: {e}.")),
+            Ok(d) => {
+                let mut names: Vec<String> = d.flatten().map(|e| e.file_name().to_string_lossy().into_owned() + if e.path().is_dir() { "/" } else { "" }).collect();
+                names.sort();
+                let more = names.len().saturating_sub(100);
+                names.truncate(100);
+                out.push_str(&format!("\nInside: {}{}", if names.is_empty() { "nothing".into() } else { names.join(", ") }, if more > 0 { format!(", and {more} more") } else { String::new() }));
             }
         }
     }
     Ok(out)
+}
+
+fn mounts_at(path: &Path) -> bool {
+    fs::read_to_string("/proc/self/mountinfo").is_ok_and(|t| t.lines().any(|l| l.split(' ').nth(4).map(Path::new) == Some(path)))
+}
+
+async fn service_status(asked: &str) -> Result<String> {
+    let mut out = String::new();
+    if let Ok(unit) = unit_name(asked) {
+        for scope in ["system", "user"] {
+            let (state, _) = run("systemctl", &[&format!("--{scope}"), "show", "--property=LoadState", "--value", "--", &unit]).await?;
+            if state.trim() != "not-found" {
+                out.push_str(&one_service(scope, &unit).await?);
+            }
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+    }
+    // Not an exact name, so look for its words in names and descriptions. More words in common come first.
+    let words = |t: &str| -> Vec<String> { t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2 && *w != "service").map(str::to_owned).collect() };
+    let asked_words = words(asked);
+    let mut found = Vec::new();
+    for scope in ["system", "user"] {
+        let (units, _) = run("systemctl", &[&format!("--{scope}"), "list-units", "--all", "--type=service,timer,socket", "--plain", "--no-legend", "--no-pager"]).await?;
+        for line in units.lines() {
+            let there = words(line);
+            let score = asked_words.iter().filter(|w| there.contains(w)).count();
+            if score > 0 {
+                found.push((score, scope, line.split_whitespace().collect::<Vec<_>>().join(" ")));
+            }
+        }
+    }
+    found.sort_by_key(|(score, ..)| std::cmp::Reverse(*score));
+    let best = found.first().map_or(0, |f| f.0);
+    if let [(_, scope, line)] = &found.iter().filter(|f| f.0 == best).collect::<Vec<_>>()[..] {
+        let unit = line.split(' ').next().unwrap_or_default();
+        return Ok(format!("There is no service called exactly \"{asked}\". The closest is {unit}.\n{}", one_service(scope, unit).await?));
+    }
+    if found.is_empty() {
+        return Ok(format!("No service has \"{asked}\" in its name or description. Without a name, this tool lists what has failed."));
+    }
+    let list: String = found.iter().take(15).map(|(_, scope, line)| format!("{scope}: {line}\n")).collect();
+    Ok(format!("There is no service called exactly \"{asked}\". Similar ones:\n{list}"))
+}
+
+async fn one_service(scope: &str, unit: &str) -> Result<String> {
+    let (text, _) = run("systemctl", &[&format!("--{scope}"), "status", "--no-pager", "--full", "--lines=20", "--", unit]).await?;
+    let (definition, _) = run("systemctl", &[&format!("--{scope}"), "cat", "--no-pager", "--", unit]).await?;
+    let definition: String = definition.chars().take(2500).collect();
+    let whose = if scope == "user" { "The user's own service" } else { "System service" };
+    Ok(format!("{whose}:\n{text}\nIts definition:\n{definition}\n"))
+}
+
+/// A pattern that matches any of the alternatives, taken literally.
+fn any_of(text: &str) -> String {
+    let parts: Vec<String> = text.split(['|', ',']).map(str::trim).filter(|p| !p.is_empty()).map(regex::escape).collect();
+    parts.join("|")
 }
 
 async fn logs(filters: &[String]) -> Result<String> {
@@ -214,7 +313,9 @@ async fn logs(filters: &[String]) -> Result<String> {
     let mut args = vec!["--quiet", "--no-pager", "--output=short-iso", &lines];
     args.extend(filters.iter().map(String::as_str));
     let (text, _) = run("journalctl", &args).await?;
-    Ok(if text.trim().is_empty() { "No matching log lines.".into() } else { squeeze(&text) })
+    // With --grep, journalctl gives the newest line first.
+    let text = if filters.iter().any(|f| f.starts_with("--grep")) { text.lines().rev().collect::<Vec<_>>().join("\n") } else { text };
+    Ok(if text.trim().is_empty() { NO_LINES.into() } else { squeeze(&text) })
 }
 
 /// The latest lines, with runs of near-identical ones folded into one.
@@ -335,7 +436,8 @@ async fn usage() -> Result<String> {
     let per_second = rustix::param::clock_ticks_per_second() as f64;
     let line = |(name, a): &(&String, &App)| {
         let plural = if a.count == 1 { "process" } else { "processes" };
-        format!("  {name}: {:.1} GiB, {:.0}% of one core, {} {plural}\n", a.kib as f64 / 1048576.0, a.ticks as f64 / per_second / seconds * 100.0, a.count)
+        let memory = if a.kib >= 1048576 { format!("{:.1} GiB", a.kib as f64 / 1048576.0) } else { format!("{} MiB", a.kib / 1024) };
+        format!("  {name}: {memory}, {:.0}% of one core, {} {plural}\n", a.ticks as f64 / per_second / seconds * 100.0, a.count)
     };
     let mut list: Vec<(&String, &App)> = apps.iter().collect();
     list.sort_by_key(|(_, a)| std::cmp::Reverse(a.kib));
@@ -369,7 +471,7 @@ fn is_public(ip: IpAddr) -> bool {
     }
 }
 
-async fn fetch(address: &str) -> Result<String> {
+async fn fetch(address: &str, local: bool, key: Option<&(String, String)>) -> Result<String> {
     let host = web_host(address).map_err(anyhow::Error::msg)?;
     let site = |u: &Url| u.host_str().unwrap_or_default().trim_start_matches("www.").to_owned();
     let mut url = Url::parse(address)?;
@@ -377,14 +479,21 @@ async fn fetch(address: &str) -> Result<String> {
     for _ in 0..6 {
         let name = url.host_str().context("no host")?.to_owned();
         let found: Vec<_> = tokio::net::lookup_host((name.trim_matches(['[', ']']), url.port_or_known_default().unwrap_or(443))).await.with_context(|| format!("could not find {host}"))?.collect();
-        if found.is_empty() || !found.iter().all(|a| is_public(a.ip())) {
+        if found.is_empty() || !(local || found.iter().all(|a| is_public(a.ip()))) {
             bail!("{name} is on this computer or the local network, which Hotrod does not open");
         }
         // Connect to the address just checked, not to whatever the name says a moment later.
         let http = reqwest::Client::builder().resolve_to_addrs(&name, &found).redirect(reqwest::redirect::Policy::none()).no_proxy()
             .user_agent(concat!("Mozilla/5.0 (compatible; Hotrod/", env!("CARGO_PKG_VERSION"), ")")).timeout(Duration::from_secs(30)).build()?;
-        let r = http.get(url.clone()).send().await.with_context(|| format!("could not open {url}"))?;
+        let mut request = http.get(url.clone());
+        if let Some((name, value)) = key {
+            request = request.header(name, value);
+        }
+        let r = request.send().await.with_context(|| format!("could not open {url}"))?;
         if r.status().is_redirection() {
+            if local {
+                bail!("the search service redirects to somewhere else");
+            }
             let to = r.headers().get("location").and_then(|l| l.to_str().ok()).context("a redirect to nowhere")?;
             url = url.join(to)?;
             // Another site needs its own approval.
@@ -393,8 +502,9 @@ async fn fetch(address: &str) -> Result<String> {
             }
             continue;
         }
-        if !r.status().is_success() {
-            bail!("{host} answered {}", r.status());
+        // Some sites answer 202 when they want proof that a person is asking.
+        if r.status() != reqwest::StatusCode::OK {
+            bail!("{host} did not give the page: it answered {}", r.status());
         }
         let kind = r.headers().get("content-type").and_then(|c| c.to_str().ok()).unwrap_or("text/html").to_owned();
         if !["text/", "json", "xml"].iter().any(|k| kind.contains(k)) {
@@ -413,23 +523,9 @@ async fn fetch(address: &str) -> Result<String> {
         } else {
             String::from_utf8_lossy(&body).into_owned()
         };
-        return Ok(direct_links(&text));
+        return Ok(text);
     }
     bail!("{host} redirects in circles")
-}
-
-/// Search pages send links through themselves. Show where they lead instead.
-fn direct_links(text: &str) -> String {
-    static WRAPPED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:https?:)?//duckduckgo\.com/l/\?uddg=([^&\s]+)\S*").unwrap());
-    WRAPPED.replace_all(text, |c: &regex::Captures| {
-        let (b, mut out, mut i) = (c[1].as_bytes(), Vec::new(), 0);
-        while i < b.len() {
-            let hex = if b[i] == b'%' { c[1].get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) } else { None };
-            out.push(hex.unwrap_or(b[i]));
-            i += if hex.is_some() { 3 } else { 1 };
-        }
-        String::from_utf8_lossy(&out).into_owned()
-    }).into_owned()
 }
 
 #[cfg(test)]
@@ -458,7 +554,7 @@ mod tests {
     #[tokio::test]
     async fn the_web_tool_cannot_reach_this_computer() {
         for url in ["http://127.0.0.1:11434/api/tags", "http://localhost/", "http://[::1]/", "http://2130706433/"] {
-            let e = format!("{:#}", fetch(url).await.unwrap_err());
+            let e = format!("{:#}", fetch(url, false, None).await.unwrap_err());
             assert!(e.contains("local network"), "{url}: {e}");
         }
     }
@@ -473,8 +569,25 @@ mod tests {
     }
 
     #[test]
-    fn folds_repeated_log_lines_and_unwraps_links() {
-        assert_eq!(squeeze("t1 queue 0x1 gone\nt2 queue 0x2f gone\nother\n"), "t1 queue 0x1 gone   [and 1 more like this]\nother\n");
-        assert_eq!(direct_links("[1]: //duckduckgo.com/l/?uddg=https%3A%2F%2Fnixos.org%2Fa&rut=1"), "[1]: https://nixos.org/a");
+    fn says_what_is_at_a_path() {
+        assert!(what_is_at(Path::new("/etc")).unwrap().contains("a folder, owned by root"));
+        assert!(what_is_at(Path::new("/etc/no/such")).unwrap().ends_with("does not exist. The nearest folder that does is /etc."));
     }
+
+    #[test]
+    fn log_searches_take_alternatives_literally() {
+        assert_eq!(any_of("printer | cups, a.b"), r"printer|cups|a\.b");
+    }
+
+    #[test]
+    fn folds_repeated_log_lines() {
+        assert_eq!(squeeze("t1 queue 0x1 gone\nt2 queue 0x2f gone\nother\n"), "t1 queue 0x1 gone   [and 1 more like this]\nother\n");
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "uses the web"]
+async fn shows_a_page() {
+    println!("{}", fetch(&std::env::var("PAGE").unwrap(), false, None).await.unwrap());
 }

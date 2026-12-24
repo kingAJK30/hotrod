@@ -10,6 +10,9 @@
     in
     {
       packages = each (pkgs: {
+        # nix run .#tasks: the task list, in a VM, against the model on this computer
+        tasks = import ./tests/tasks { inherit pkgs; hotrod = self.packages.${pkgs.stdenv.hostPlatform.system}.default; };
+
         default = pkgs.rustPlatform.buildRustPackage {
           pname = "hotrod";
           version = "0.1.0";
@@ -31,6 +34,10 @@
           '';
           meta.mainProgram = "hotrod";
         };
+      });
+
+      checks = each (pkgs: {
+        password = import ./tests/vm/password.nix { inherit pkgs; hotrod = self.packages.${pkgs.stdenv.hostPlatform.system}.default; };
       });
 
       devShells = each (pkgs: {

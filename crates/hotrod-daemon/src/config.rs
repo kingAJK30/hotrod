@@ -29,17 +29,15 @@ pub struct ModelConfig {
     pub key_variable: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebConfig {
-    /// The search page, with `{query}` where the words go.
-    pub search: String,
-}
-
-impl Default for WebConfig {
-    fn default() -> Self {
-        Self { search: "https://html.duckduckgo.com/html/?q={query}".into() }
-    }
+    /// The search address, with `{query}` where the words go. Without one, Hotrod can open pages but not search.
+    /// It may be on this computer, unlike other addresses.
+    pub search: Option<String>,
+    /// The header that carries the search service's key, and the environment variable that holds it.
+    pub key_header: Option<String>,
+    pub key_variable: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

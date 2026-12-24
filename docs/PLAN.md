@@ -121,6 +121,12 @@ The Rust workspace and Nix flake, the API, the agent loop, the sandboxed shell, 
 
 ### M2: Diagnosis and the task list
 
+**Built 2026-12-24, except for the author's own tasks.** See [ADR 11](adr/0011-root-through-systemd.md). The 11 starter tasks in `tests/tasks` passed 55 of 55 runs, but only after Hotrod was tuned on them, so they say little about new ones. The real list is still to be collected from daily use.
+
+- **Web search** is off by default. DuckDuckGo blocks automated searches, and Hotrod does not work around that. Opening pages works without it.
+- **Sound:** Hotrod switches by itself only to a device the user's own words name, and asks about any other.
+- **The sandbox can mislead:** places it cannot see look missing. The shell refuses to answer about those and points to a tool that can.
+
 Probes for processes, services, logs and audio; root through polkit; web lookup with approval; memory. The automated task list starts here, in NixOS test VMs that call the model on the host, since they have no GPU. The author picks the tasks from real life.
 
 ### M3: Tests, fixes and commits
@@ -152,7 +158,7 @@ The full task list at 80% or better, two weeks of daily use, a Home Manager modu
 
 ## To check during the build
 
-- **Polkit agent:** the password prompt needs one running in the session, which a minimal sway setup may lack. The terminal client may need a text fallback. (M2)
+- **Polkit agent:** settled in M2. The terminal client offers the system's text prompt where the desktop has none.
 - **Reading approvals:** settled in M1. The first rules let 4 of 56 unclear or negative replies through on a list they had not been tuned on. After a redesign it was 1 of 54 on a new list ("sure sure", since fixed), while about 5 of 26 clear yeses were asked about again. New wordings that go wrong belong in `crates/hotrod-core/tests`.
 - **Unprivileged sandboxing:** some distros restrict the user namespaces the sandbox relies on. Hotrod should refuse to run shell commands rather than run them unsandboxed. (M1)
 - **GPU sharing:** settled in M0. `gemma4:12b` and `nomic-embed-text` fit together, peaking at about 12 GB at 32k context.
