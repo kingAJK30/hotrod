@@ -1,0 +1,8 @@
+/target
+/result
+.direnv
+# M0 transcripts: large, and round 1 recorded details of the real machine
+/prototype/m0/results*/*
+/prototype/m0/round2/*/*
+!/prototype/m0/results*/summary.jsonl
+!/prototype/m0/round2/*/summary.jsonl
