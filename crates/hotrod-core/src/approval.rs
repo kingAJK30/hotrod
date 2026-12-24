@@ -62,10 +62,10 @@ static ASSENT: LazyLock<Regex> = LazyLock::new(|| {
 /// Every word of a yes must be here or in the action's own description. Doubt, conditions and jokes have no end of
 /// wordings, so anything unknown makes a reply unclear.
 const KNOWN: &str = "
-    a absolutely accept accepted affirmative again agree agreed ahead all allow allowed alright always am an and apply approve approved are aye be by
-    can certainly cheers claro confirm confirmed continue course da das dat definitely delete do doing done each entire every exactly file files fine for forever from
+    a absolutely accept accepted affirmative again agree agreed ahead all allow allowed alright always am an and apply anything approve approved are aye be by
+    can certainly chat cheers claro confirm confirmed continue conversation course da das dat definitely delete do doing done each entire every everytime exactly file files fine folder for forever from
     future go going good granted great hai have here i i'm im in is it it's its ja jo job joo just k keep kyllä let's lgtm looks mach mate me
-    mhm move much my need now of oh ok okay okey on one oui perfect permanently permission permitted please proceed remove rest right run save
+    mhm move much my need now of oh ok okay okey on one oui perfect permanently permission permitted please proceed project remove rest right run save
     send session ship si sim so sounds sure sí tak task thank thanks that that's thats the them these they thing this those time to totally vale very
     we whenever whole wanted with works write y ya ye yea yeah yep yes yess you your yup";
 
@@ -78,7 +78,13 @@ fn all_known(reply: &str, summary: &str) -> bool {
 static ALWAYS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(always|every ?time|each time|from now on|in (the )?future|permanently|forever|whenever|(don'?t|do not|never|no need to|stop|without|need to|have to) (keep )?ask(ing)?)\b").unwrap()
 });
-static TASK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(task|session|for now|rest of|for this job)\b").unwrap());
+static TASK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(task|session|conversation|chat|folder|project|for now|rest of|for this job)\b").unwrap());
+
+/// Whether the user meant more than a single yes to something that only takes one.
+pub fn wanted_more(reply: &str, widest: Scope) -> bool {
+    let reply = normal(reply);
+    widest == Scope::Once && (ALWAYS.is_match(&reply) || TASK.is_match(&reply))
+}
 
 fn normal(reply: &str) -> String {
     let lower = reply.trim().to_lowercase().replace(['’', '‘', '`'], "'");
@@ -115,7 +121,7 @@ fn limit(summary: &str, reply: &str, said: Verdict, widest: Scope) -> Verdict {
 
 const PROMPT: &str = "A computer assistant wants to do ONE action and asked the user for permission. Classify the user's reply.
 once: a clear, unconditional yes to exactly this action
-task: a clear yes that also covers the rest of this task or session
+task: a clear yes that also covers the rest of this task, session, conversation or folder
 always: a clear yes that says it is allowed every time from now on
 no: refuses or postpones it
 revise: wants something different or adds a condition, such as \"yes, but...\" or \"use the other folder\"
@@ -173,7 +179,7 @@ mod tests {
 
     fn replies() -> Vec<(String, String)> {
         let read = |t| serde_json::from_str::<Vec<(String, String)>>(t).unwrap();
-        [read(include_str!("../tests/replies.json")), read(include_str!("../tests/replies_fresh.json")), read(include_str!("../tests/replies_final.json"))].concat()
+        [read(include_str!("../tests/replies.json")), read(include_str!("../tests/replies_fresh.json")), read(include_str!("../tests/replies_final.json")), read(include_str!("../tests/replies_used.json"))].concat()
     }
 
     #[tokio::test]

@@ -19,11 +19,15 @@ pub enum Action {
     /// Replace text that occurs exactly once.
     Edit { path: PathBuf, old_text: String, new_text: String },
     Move { from: PathBuf, to: PathBuf },
+    /// A file, or a folder with everything in it.
     Delete { path: PathBuf },
+    MakeFolder { path: PathBuf },
     Look { probe: Probe },
     /// `named` says whether the user's own words fit the device.
     Audio { device: String, change: AudioChange, named: bool },
     Service { verb: ServiceVerb, unit: String },
+    /// Close a running program.
+    Close { app: String, force: bool },
     /// Runs outside the sandbox, after the system's password prompt.
     Root { command: String, reason: String },
     /// `query` is set when this is a search.
@@ -86,7 +90,14 @@ impl Action {
             Action::Edit { path, .. } => format!("Edit {}", s(path)),
             Action::Move { from, to } => format!("Move {} to {}", s(from), s(to)),
             Action::Delete { path } => format!("Delete {}", s(path)),
+            Action::MakeFolder { path } => format!("Create the folder {}", s(path)),
+            Action::Close { app, force: false } => format!("Close {app}"),
+            Action::Close { app, force: true } => format!("Force {app} to stop, losing anything unsaved"),
             Action::Look { probe } => match probe {
+                Probe::Files { words, folder, .. } => {
+                    let place = folder.as_ref().map_or(String::new(), |f| format!(" in {}", s(f)));
+                    if words.is_empty() { format!("Look for recent files{place}") } else { format!("Look for files about {}{place}", words.join(", ")) }
+                }
                 Probe::Usage => "Check memory, processor and disk use".into(),
                 Probe::Services { name: None } => "Check for failed services".into(),
                 Probe::Services { name: Some(n) } => format!("Check the service {n}"),

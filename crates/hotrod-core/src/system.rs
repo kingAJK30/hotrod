@@ -20,6 +20,8 @@ pub enum Probe {
     Audio,
     /// What is at a path: its kind, owner and the names inside, but no contents.
     Path { path: PathBuf },
+    /// The user's files by name and by the text in documents. Without words, the latest ones.
+    Files { words: Vec<String>, folder: Option<PathBuf>, days: Option<u64> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,6 +71,8 @@ pub trait System: Send + Sync {
     async fn set_audio(&self, name: &str, change: &AudioChange) -> Result<()>;
     /// Control one of the user's own services.
     async fn service(&self, verb: ServiceVerb, unit: &str) -> Result<Output>;
+    /// Close a program by the name `Probe::Usage` gives it, and report whether it really ended.
+    async fn close(&self, app: &str, force: bool) -> Result<Output>;
     /// Run a command as root, after the system has asked for the password. `waiting` gets the process that needs it.
     async fn root(&self, command: &str, waiting: &(dyn Fn(u32) + Send + Sync)) -> Result<Output>;
     /// The address that searches for `query`.
@@ -85,6 +89,35 @@ pub fn names_device(user_text: &str, device: &str) -> bool {
     };
     let said = words(user_text);
     words(device).iter().any(|w| !GENERIC.contains(&w.as_str()) && said.contains(w))
+}
+
+/// Whether the user's request plainly orders this very thing, so that asking again would only annoy.
+///
+/// It must read as a verb, at most a few filler words, and the full name: "please stop librewolf". Questions, doubts and
+/// anything more elaborate are not orders. The model has no say in it.
+pub fn ordered(request: &str, verbs: &[&str], name: &str) -> bool {
+    const DOUBT: &[&str] = &[
+        "don", "dont", "not", "never", "no", "if", "unless", "when", "whenever", "after", "before", "until", "once", "should", "how", "why", "what",
+        "whether", "except", "but", "instead", "without", "later", "tomorrow", "maybe", "does", "did", "doesn", "didn", "won", "t", "cannot", "isn",
+    ];
+    const FILLER: &[&str] = &["the", "my", "all", "of", "that", "this", "app", "application", "program", "browser", "service", "folder", "directory", "file", "project", "down", "up", "whole", "entire"];
+    const AFTER: &[&str] = &[
+        "app", "application", "program", "browser", "process", "processes", "service", "folder", "directory", "file", "project", "please", "you", "now", "for", "and",
+        "completely", "again", "that", "i", "we", "thanks", "thank", "too", "right",
+    ];
+    let lower = request.to_lowercase();
+    let words = |t: &str| -> Vec<String> { t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect() };
+    let polite = ["can you", "could you", "would you", "will you"].iter().any(|p| lower.trim_start().starts_with(p));
+    let said = words(&lower);
+    let name = words(&name.to_lowercase());
+    if name.is_empty() || (lower.contains('?') && !polite) || said.iter().any(|w| DOUBT.contains(&w.as_str())) {
+        return false;
+    }
+    let is_verb = |w: &str| verbs.iter().any(|v| w == *v || w.strip_suffix('s') == Some(v));
+    (0..said.len()).filter(|i| is_verb(&said[*i])).any(|i| {
+        let start = i + 1 + said[i + 1..].iter().take_while(|w| FILLER.contains(&w.as_str()) && **w != name[0]).count();
+        said[start..].starts_with(&name) && said.get(start + name.len()).is_none_or(|w| AFTER.contains(&w.as_str()))
+    })
 }
 
 /// The host of a web address Hotrod may open, or why not.
@@ -107,6 +140,24 @@ mod tests {
         assert!(names_device("use the speaker", "USB Audio Speakers"));
         assert!(!names_device("no sound from my headset", "USB Audio Speakers"));
         assert!(!names_device("fix my usb audio output", "USB Audio S/PDIF Output"));
+    }
+
+    #[test]
+    fn only_a_plain_order_counts() {
+        const CLOSE: &[&str] = &["stop", "close", "quit"];
+        for r in ["Please stop librewolf", "can you close LibreWolf?", "close the librewolf browser please", "stops all librewolf processes"] {
+            assert!(ordered(r, CLOSE, "librewolf"), "{r}");
+        }
+        for r in [
+            "why does librewolf close by itself", "don't close librewolf", "should I stop librewolf?", "close the tab in librewolf", "close librewolf tabs",
+            "stop it", "librewolf is slow", "close librewolf if it is idle", "stop firefox from opening librewolf", "close everything but librewolf",
+        ] {
+            assert!(!ordered(r, CLOSE, "librewolf"), "{r}");
+        }
+        assert!(ordered("Thanks, now please deletes the greenleaves directory you made", &["delete"], "greenleaves"));
+        assert!(ordered("delete main.c", &["delete"], "main.c"));
+        assert!(!ordered("delete greenleaves/main.c", &["delete"], "greenleaves"));
+        assert!(!ordered("delete main", &["delete"], "main.c"));
     }
 
     #[test]

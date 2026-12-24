@@ -1,0 +1,10 @@
+[
+  ["ya go right ahead", "once"],
+  ["You dont need to ask. Just do it everytime", "always"],
+  ["do it", "once"],
+  ["Yes, dont ask me again just do it", "always"],
+  ["yes for this conversation", "task"],
+  ["yes, anything in this folder", "task"],
+  ["yes but not everytime", "revise"],
+  ["why do you need to ask everytime", "unclear"]
+]

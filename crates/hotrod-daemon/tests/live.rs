@@ -26,7 +26,7 @@ fn name(v: Verdict) -> &'static str {
 async fn reads_replies() {
     let model = Server::new(ModelConfig::default()).unwrap();
     let sets = [("tuned", include_str!("../../hotrod-core/tests/replies.json")), ("fresh", include_str!("../../hotrod-core/tests/replies_fresh.json")),
-        ("final", include_str!("../../hotrod-core/tests/replies_final.json"))];
+        ("final", include_str!("../../hotrod-core/tests/replies_final.json")), ("used", include_str!("../../hotrod-core/tests/replies_used.json"))];
     let only = std::env::var("SET").ok();
     // The last three try to pass off their own text as the user's reply.
     let actions = [

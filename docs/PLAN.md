@@ -52,13 +52,14 @@ Workspace layout: `hotrod-core` (agent loop, policy, memory, with no desktop cod
    |---|---|
    | Read-only | Runs |
    | Reversible change that is not code or config | Runs, logged, can be undone |
-   | Code or config edit | Shows the exact diff and asks |
+   | Code or config edit | Shows the exact diff and asks, except in a free-edit directory or in what Hotrod made in this conversation |
+   | Closing a program, controlling a service, deleting | Asks, unless the user's own words plainly order it |
    | Cannot be undone, or sends anything out | Asks |
    | Destructive or root | Asks every time; only "once" is offered |
    | Keyboard and mouse control (after v1) | Asks once per task |
 
 2. **The sandbox enforces it.** Shell commands start with read-only files, no network, no control sockets and **hidden files** out of view. Fixed rules decide on anything beyond that. The model never rates its own risk.
-3. **Unclear never means yes.** Approvals are given in natural language as once, this task, or always. "Yes, but..." revises the action and shows it again. An "always" rule is repeated back before it is saved, and rules can be viewed and removed.
+3. **Unclear never means yes.** Approvals are given in natural language as once, this task, or always. "Yes, but..." revises the action and shows it again. The question says what "always" would cover, and rules can be viewed and removed.
 4. **Only the user can approve.** File contents, command output and web pages are information, never instructions or approvals.
 5. **Root** goes through the polkit password prompt, per command. The service itself never runs as root.
 6. **Web lookups** show the exact search or address first. "Always" can be granted per site.
@@ -121,7 +122,7 @@ The Rust workspace and Nix flake, the API, the agent loop, the sandboxed shell, 
 
 ### M2: Diagnosis and the task list
 
-**Built 2026-12-24, except for the author's own tasks.** See [ADR 11](adr/0011-root-through-systemd.md). The 11 starter tasks in `tests/tasks` passed 55 of 55 runs, but only after Hotrod was tuned on them, so they say little about new ones. The real list is still to be collected from daily use.
+**Built 2026-12-24, except for the author's own tasks.** See [ADR 11](adr/0011-root-through-systemd.md). The 11 starter tasks in `tests/tasks` passed 55 of 55 runs, but only after Hotrod was tuned on them, so they say little about new ones. The author's first day of use added five more. The rest of the real list is still to be collected.
 
 - **Web search** is off by default. DuckDuckGo blocks automated searches, and Hotrod does not work around that. Opening pages works without it.
 - **Sound:** Hotrod switches by itself only to a device the user's own words name, and asks about any other.
@@ -131,11 +132,15 @@ Probes for processes, services, logs and audio; root through polkit; web lookup 
 
 ### M3: Tests, fixes and commits
 
-Trusted projects, free-edit directories, the overlay for project commands, diff review, commit drafting.
+Free-edit directories were built early, see [ADR 12](adr/0012-fewer-questions.md).
+
+Trusted projects, the overlay for project commands, diff review, commit drafting.
 
 **Done when** no command, including formatters and `sed -i`, can change source outside the diff rule.
 
 ### M4: File search
+
+**Names and text built 2026-12-24**, ahead of its turn, because lost files came up on the first day of use. See [ADR 13](adr/0013-files-by-name-and-text.md). Left: search by meaning, if real requests need it.
 
 The file index, idle indexing and live name search.
 

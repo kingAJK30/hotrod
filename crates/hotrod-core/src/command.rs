@@ -22,6 +22,20 @@ pub struct Output {
     pub timed_out: bool,
 }
 
+/// The command that prints the text of a document that is not plain text, if this is one. It is meant for the sandbox,
+/// since such files may come from anywhere.
+pub fn text_of(path: &std::path::Path) -> Option<String> {
+    let quoted = format!("'{}'", path.to_str()?.replace('\'', r"'\''"));
+    // Tags become spaces, and ends of paragraphs become new lines.
+    let xml = |part: &str| format!(r"set -o pipefail; unzip -p {quoted} {part} | sed -e 's/<\/[a-z]*:p>/\n/g' -e 's/<[^>]*>/ /g'");
+    match path.extension()?.to_str()?.to_lowercase().as_str() {
+        "pdf" => Some(format!("pdftotext -l 40 -- {quoted} -")),
+        "docx" => Some(xml("word/document.xml")),
+        "odt" | "ods" | "odp" => Some(xml("content.xml")),
+        _ => None,
+    }
+}
+
 /// Runs commands inside the sandbox. An error means the command did not run at all.
 #[async_trait]
 pub trait Shell: Send + Sync {

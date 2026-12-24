@@ -18,6 +18,7 @@ ignore = "0.4.35"
 libc = "0.2.192"
 regex = "1.13.2"
 reqwest = { version = "0.13.5", features = ["stream", "json"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 rustix = { version = "1.1.7", features = ["fs", "param", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

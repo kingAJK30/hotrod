@@ -14,6 +14,7 @@ use hotrod_core::hidden::Hidden;
 use hotrod_core::store::Store;
 use hotrod_daemon::api::{Service, router};
 use hotrod_daemon::config::Config;
+use hotrod_daemon::index::Index;
 use hotrod_daemon::model::Server;
 use hotrod_daemon::sandbox::Sandbox;
 use hotrod_daemon::system::Desktop;
@@ -67,6 +68,7 @@ async fn main() -> Result<()> {
         }
     };
 
+    let index = Arc::new(Index::new(home.clone(), hidden.clone(), shell.clone(), Some(&data.join("index.db")), config.files.contents)?);
     let store = Arc::new(Store::open(&data.join("hotrod.db"))?);
     let server = Arc::new(Server::new(config.model.clone())?);
     if !server.is_local() {
@@ -76,11 +78,12 @@ async fn main() -> Result<()> {
         Agent {
             model: server.clone(),
             shell,
-            system: Arc::new(Desktop::new(home.clone(), config.web)?),
+            system: Arc::new(Desktop::new(home.clone(), config.web, index.clone())?),
             files: Files::new(home, hidden, data.join("backups")),
             store,
             limits: Limits { context_tokens: config.model.context, think: config.model.thinking, ..Limits::default() },
             turn: Arc::new(Semaphore::new(1)),
+            sessions: Default::default(),
         },
         Some(server),
         config.model.name,
@@ -95,6 +98,15 @@ async fn main() -> Result<()> {
                 Err(e) => eprintln!("warning: could not clear old output: {e:#}"),
             }
             tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+        }
+    });
+
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = index.update(true).await {
+                eprintln!("warning: could not index files: {e:#}");
+            }
+            tokio::time::sleep(Duration::from_secs(600)).await;
         }
     });
 

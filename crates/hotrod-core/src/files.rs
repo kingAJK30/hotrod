@@ -38,6 +38,9 @@ enum Change {
     Put { path: PathBuf, before: Option<String>, after: Vec<u8> },
     Move { from: PathBuf, to: PathBuf },
     Delete { path: PathBuf, before: String },
+    /// Moved into the backups, where it is kept like any other backup.
+    DeleteFolder { path: PathBuf },
+    MakeFolder { path: PathBuf },
 }
 
 /// How to reverse a change, recorded before it is made.
@@ -47,6 +50,9 @@ pub enum Undo {
     /// Put the backup back, or remove the file if there is none. `now` is what Hotrod left there, `None` for nothing.
     Restore { path: PathBuf, backup: Option<PathBuf>, mode: u32, now: Option<String>, made_dirs: Vec<PathBuf> },
     MoveBack { from: PathBuf, to: PathBuf, made_dirs: Vec<PathBuf> },
+    RestoreFolder { path: PathBuf, backup: PathBuf },
+    /// Remove folders that were created, deepest first, unless something is in them.
+    RemoveFolders { made: Vec<PathBuf> },
     /// Put a sound setting back. For the default device, `device` is the earlier one.
     Audio { device: String, change: AudioChange },
     ForgetAgain { id: i64 },
@@ -106,6 +112,10 @@ impl Files {
         Ok(path)
     }
 
+    pub fn is_hidden(&self, path: &Path) -> bool {
+        self.hidden.is_hidden(path)
+    }
+
     /// Whether a path holds code or config, by its name and content.
     pub fn is_code(&self, path: &Path) -> bool {
         if is_code_name(path.strip_prefix(&self.home).unwrap_or(path)) || path.is_dir() {
@@ -151,10 +161,22 @@ impl Files {
                 }
                 Prepared { preview: format!("{} -> {}", name(from), name(&to)), change: Change::Move { from: from.clone(), to } }
             }
+            Action::MakeFolder { path } => {
+                if path.is_dir() {
+                    bail!("{} already exists", name(path));
+                }
+                Prepared { preview: String::new(), change: Change::MakeFolder { path: path.clone() } }
+            }
             Action::Delete { path } => {
                 let meta = fs::symlink_metadata(path).with_context(|| format!("{} does not exist", name(path)))?;
+                if meta.is_dir() {
+                    if self.hidden.contains_root(path) || self.home.starts_with(path) {
+                        bail!("{} holds hidden files, so it cannot be deleted", name(path));
+                    }
+                    return Ok(Some(Prepared { preview: contents(path), change: Change::DeleteFolder { path: path.clone() } }));
+                }
                 if !meta.is_file() {
-                    bail!("{} is not a regular file; only single files can be deleted", name(path));
+                    bail!("{} is not a regular file", name(path));
                 }
                 if meta.len() > MAX_BACKUP {
                     bail!("{} is too large to back up first", name(path));
@@ -216,13 +238,27 @@ impl Files {
                 let (backup, mode) = save(path)?;
                 Undo::Restore { path: path.clone(), backup, mode, now: None, made_dirs: vec![] }
             }
+            Change::DeleteFolder { path } => {
+                fs::create_dir_all(&self.backups)?;
+                fs::set_permissions(&self.backups, fs::Permissions::from_mode(0o700))?;
+                Undo::RestoreFolder { path: path.clone(), backup: self.backups.join(id.to_string()) }
+            }
+            Change::MakeFolder { path } => Undo::RemoveFolders { made: std::iter::once(path.clone()).chain(missing_parents(path)).collect() },
             Change::Move { from, to } => Undo::MoveBack { from: to.clone(), to: from.clone(), made_dirs: missing_parents(to) },
         })
     }
 
-    /// Make the change, unless the files are no longer what the user was shown.
-    pub fn apply(&self, prepared: Prepared) -> Result<(), ApplyError> {
+    /// Make the change, unless the files are no longer what the user was shown. `id` is the one given to [`Files::back_up`].
+    pub fn apply(&self, prepared: Prepared, id: i64) -> Result<(), ApplyError> {
         match prepared.change {
+            Change::MakeFolder { path } => {
+                self.still_allowed(&path)?;
+                Ok(fs::create_dir_all(&path)?)
+            }
+            Change::DeleteFolder { path } => {
+                self.still_allowed(&path)?;
+                Ok(rename_new(&path, &self.backups.join(id.to_string())).with_context(|| format!("{} could not be moved to the backups", show(&self.home, &path)))?)
+            }
             Change::Put { path, before, after } => {
                 self.still_allowed(&path)?;
                 if hash_file(&path)? != before {
@@ -285,6 +321,21 @@ impl Files {
                 rename_new(from, to)?;
                 made_dirs
             }
+            Undo::RestoreFolder { path, backup } => {
+                self.still_allowed(path)?;
+                if fs::symlink_metadata(path).is_ok() {
+                    return Err(changed(path));
+                }
+                fs::create_dir_all(path.parent().context("no parent folder")?)?;
+                return rename_new(backup, path);
+            }
+            Undo::RemoveFolders { made } => {
+                self.still_allowed(made.first().context("no folder")?)?;
+                if fs::read_dir(&made[0]).is_ok_and(|mut d| d.next().is_some()) {
+                    bail!("{} is no longer empty, so it was left alone", show(&self.home, &made[0]));
+                }
+                made
+            }
             _ => bail!("this is not a file change"),
         };
         // Deepest first. Folders with anything else in them stay.
@@ -297,9 +348,34 @@ impl Files {
     /// Delete backups that are no longer needed.
     pub fn forget(&self, ids: &[i64]) {
         for id in ids {
-            let _ = fs::remove_file(self.backups.join(id.to_string()));
+            let backup = self.backups.join(id.to_string());
+            let _ = if backup.is_dir() { fs::remove_dir_all(backup) } else { fs::remove_file(backup) };
         }
     }
+}
+
+/// What a folder holds, for a question about deleting it.
+fn contents(path: &Path) -> String {
+    const MOST: usize = 20_000;
+    let (mut files, mut bytes, mut names, mut todo) = (0usize, 0u64, Vec::new(), vec![path.to_owned()]);
+    while let Some(dir) = todo.pop() {
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                todo.push(e.path());
+            } else {
+                files += 1;
+                bytes += e.metadata().map_or(0, |m| m.len());
+                if names.len() < 8 {
+                    names.push(e.path().strip_prefix(path).unwrap_or(&e.path()).display().to_string());
+                }
+            }
+        }
+        if files > MOST {
+            return format!("More than {MOST} files, such as {}. It can be undone for 30 days.", names.join(", "));
+        }
+    }
+    let list = if files > names.len() { format!("{} and {} more", names.join(", "), files - names.len()) } else { names.join(", ") };
+    format!("{files} files, {} KB{}{list}. It can be undone for 30 days.", bytes.div_ceil(1024), if list.is_empty() { "" } else { ": " })
 }
 
 /// Folders that must be created for `path`, deepest first.
@@ -363,7 +439,7 @@ mod tests {
     fn change(f: &Files, a: &Action, id: i64) -> Undo {
         let p = f.prepare(a).unwrap().unwrap();
         let u = f.back_up(&p, id).unwrap();
-        f.apply(p).unwrap();
+        f.apply(p, id).unwrap();
         u
     }
     fn edit(f: &Files, new: &str) -> Action {
@@ -389,13 +465,13 @@ mod tests {
         let (_t, f) = setup();
         let p = f.prepare(&edit(&f, "2")).unwrap().unwrap();
         fs::write(f.home.join("a.rs"), "one\ntwo\nthree\n").unwrap();
-        assert!(matches!(f.apply(p), Err(ApplyError::Changed)));
+        assert!(matches!(f.apply(p, 1), Err(ApplyError::Changed)));
         assert_eq!(fs::read_to_string(f.home.join("a.rs")).unwrap(), "one\ntwo\nthree\n");
         // Likewise for a new file that has appeared, and for undo.
         let new = Action::Write { path: f.home.join("b.rs"), content: "x".into() };
         let p = f.prepare(&new).unwrap().unwrap();
         fs::write(f.home.join("b.rs"), "theirs").unwrap();
-        assert!(matches!(f.apply(p), Err(ApplyError::Changed)));
+        assert!(matches!(f.apply(p, 1), Err(ApplyError::Changed)));
         let u = change(&f, &edit(&f, "2"), 1);
         fs::write(f.home.join("a.rs"), "mine").unwrap();
         assert!(f.undo(&u).is_err());
@@ -423,6 +499,31 @@ mod tests {
     }
 
     #[test]
+    fn whole_folders_can_be_made_deleted_and_brought_back() {
+        let (_t, f) = setup();
+        let at = |p: &str| f.home.join(p);
+        let made = change(&f, &Action::MakeFolder { path: at("new/deep") }, 1);
+        fs::write(at("new/deep/x.c"), "int x;").unwrap();
+        assert!(f.undo(&made).is_err() && at("new/deep/x.c").exists(), "a folder in use stays");
+        let p = f.prepare(&Action::Delete { path: at("new") }).unwrap().unwrap();
+        assert!(p.preview.contains("1 files") && p.preview.contains("deep/x.c"), "{}", p.preview);
+        let gone = change(&f, &Action::Delete { path: at("new") }, 2);
+        assert!(!at("new").exists());
+        f.undo(&gone).unwrap();
+        assert_eq!(fs::read_to_string(at("new/deep/x.c")).unwrap(), "int x;");
+        change(&f, &Action::Delete { path: at("new") }, 3);
+        f.forget(&[3]);
+        assert!(!f.backups.join("3").exists());
+        fs::create_dir_all(at(".config/x")).unwrap();
+        for p in ["", ".config", ".local"] {
+            assert!(f.prepare(&Action::Delete { path: at(p) }).is_err(), "{p}");
+        }
+        let empty = change(&f, &Action::MakeFolder { path: at("a/b") }, 4);
+        f.undo(&empty).unwrap();
+        assert!(!at("a").exists());
+    }
+
+    #[test]
     fn hidden_and_outside_paths_are_refused_even_through_links() {
         let (_t, f) = setup();
         fs::create_dir_all(f.home.join(".ssh")).unwrap();
@@ -437,7 +538,7 @@ mod tests {
         let p = f.prepare(&Action::Write { path: f.home.join("d/authorized_keys"), content: "x".into() }).unwrap().unwrap();
         fs::remove_dir(f.home.join("d")).unwrap();
         std::os::unix::fs::symlink(f.home.join(".ssh"), f.home.join("d")).unwrap();
-        assert!(f.apply(p).is_err());
+        assert!(f.apply(p, 1).is_err());
         assert!(!f.home.join(".ssh/authorized_keys").exists());
     }
 

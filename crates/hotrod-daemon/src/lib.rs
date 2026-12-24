@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod config;
+pub mod index;
 pub mod model;
 pub mod sandbox;
 pub mod seccomp;

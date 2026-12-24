@@ -18,7 +18,14 @@ pub enum Event {
     Text { text: String },
     /// The current passage of text is complete.
     TextEnd,
-    ActionStarted { action: i64, summary: String, risk: Risk },
+    /// `diff` is set when a file change goes ahead without a question, so that it is still seen.
+    ActionStarted {
+        action: i64,
+        summary: String,
+        risk: Risk,
+        #[serde(default)]
+        diff: Option<String>,
+    },
     ActionFinished { action: i64, ok: bool, result: String, can_undo: bool },
     Question(Question),
     /// The system wants the user's password for this process. A client in a terminal can offer a prompt.
@@ -39,6 +46,9 @@ pub struct Question {
     pub preview: String,
     pub risk: Risk,
     pub widest: Scope,
+    /// What a yes for the conversation or for always would allow, in words. Empty if only once is offered.
+    #[serde(default)]
+    pub covers: String,
     /// Why the question is asked again, or what is special about it.
     pub note: Option<String>,
 }

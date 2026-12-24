@@ -10,6 +10,7 @@ use serde::Deserialize;
 pub struct Config {
     pub model: ModelConfig,
     pub web: WebConfig,
+    pub files: FilesConfig,
     /// More paths to hide from Hotrod, relative to the home folder or absolute.
     pub hidden: Vec<PathBuf>,
 }
@@ -38,6 +39,19 @@ pub struct WebConfig {
     /// The header that carries the search service's key, and the environment variable that holds it.
     pub key_header: Option<String>,
     pub key_variable: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FilesConfig {
+    /// Whether to keep an index of the text in documents. Without it, files are found by name only.
+    pub contents: bool,
+}
+
+impl Default for FilesConfig {
+    fn default() -> Self {
+        Self { contents: true }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

@@ -57,7 +57,7 @@ A project folder whose own commands may run and write inside it. Trust does not 
 _Avoid_: Allowed project, safe folder
 
 **Free-edit directory**:
-A directory where Hotrod may change code and config without waiting for **Approval**. It still shows every diff.
+A directory where Hotrod may change code and config without waiting for **Approval**, because the user said yes to it for the conversation or always. It still shows every diff.
 _Avoid_: Trusted directory, auto-edit folder
 
 **Hidden files**:
@@ -79,5 +79,5 @@ The record of every **Action**, its **Approval** and its result.
 _Avoid_: History, audit trail
 
 **File index**:
-The searchable record of the user's files, used to find them by meaning.
+The searchable record of the text in the user's documents. File names are searched live instead.
 _Avoid_: Memory, database

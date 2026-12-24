@@ -28,14 +28,29 @@ static DESTRUCTIVE: LazyLock<Regex> = LazyLock::new(|| {
 
 static ROOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[\s;&|(`])(sudo|doas|pkexec|run0|su)(\s|$)").unwrap());
 
+/// What Hotrod itself knows about the action, beyond its content.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Known {
+    /// Everything it changes was made by Hotrod in this conversation, so nothing of the user's is at stake.
+    pub own: bool,
+    /// The user's request plainly orders exactly this, see [`crate::system::ordered`].
+    pub ordered: bool,
+    /// It edits files in a folder that a wider yes could cover.
+    pub area: bool,
+    /// It touches a dotted folder, where programs look for their settings.
+    pub settings: bool,
+}
+
 /// Judge an action whose paths have been resolved. An error is a refusal, worded for the model.
 /// `is_code` says whether a path holds code or config.
-pub fn judge(action: &Action, is_code: impl Fn(&Path) -> bool) -> Result<Ruling, String> {
+pub fn judge(action: &Action, is_code: impl Fn(&Path) -> bool, known: Known) -> Result<Ruling, String> {
     let ask = |risk, scope| Ok(Ruling { risk, ask: Some(scope) });
+    let free = |risk| Ok(Ruling { risk, ask: None });
     let file = |code: bool| match code {
-        // Only once: a wider yes would let later diffs through unseen.
-        true => ask(Risk::CodeEdit, Scope::Once),
-        false => Ok(Ruling { risk: Risk::Reversible, ask: None }),
+        true if known.own => free(Risk::Reversible),
+        // A wider yes covers one folder. Its diffs are still shown.
+        true => ask(Risk::CodeEdit, if known.area { Scope::Always } else { Scope::Once }),
+        false => free(Risk::Reversible),
     };
     match action {
         Action::Command { command, .. } if ROOT.is_match(command) => {
@@ -45,17 +60,23 @@ pub fn judge(action: &Action, is_code: impl Fn(&Path) -> bool) -> Result<Ruling,
             (true, false) => Ok(Ruling { risk: Risk::ReadOnly, ask: None }),
             (true, true) => ask(Risk::SendsOut, Scope::Always),
             (false, _) if DESTRUCTIVE.is_match(command) => ask(Risk::Destructive, Scope::Once),
-            // Only once, because such a command can change code without showing a diff.
-            (false, _) => ask(Risk::Irreversible, Scope::Once),
+            (false, false) if known.own => free(Risk::Irreversible),
+            // At most this exact command again in the conversation, because it can change code without showing a diff.
+            (false, _) => ask(Risk::Irreversible, Scope::Task),
         },
         Action::Read { .. } => Ok(Ruling { risk: Risk::ReadOnly, ask: None }),
+        Action::Delete { .. } if known.ordered => free(Risk::Reversible),
         Action::Write { path, .. } | Action::Edit { path, .. } | Action::Delete { path } => file(is_code(path)),
+        // An empty folder is harmless, except where programs look for their settings.
+        Action::MakeFolder { .. } if known.settings => ask(Risk::CodeEdit, Scope::Once),
+        Action::MakeFolder { .. } => free(Risk::Reversible),
         Action::Move { from, to } => file(is_code(from) || is_code(to)),
         Action::Look { .. } => Ok(Ruling { risk: Risk::ReadOnly, ask: None }),
         // Switching to a device the user did not name may be a wrong guess.
         Action::Audio { change: AudioChange::Default, named: false, .. } => ask(Risk::Reversible, Scope::Once),
         Action::Audio { .. } | Action::Remember { .. } | Action::Forget { .. } => Ok(Ruling { risk: Risk::Reversible, ask: None }),
-        Action::Service { .. } => ask(Risk::Irreversible, Scope::Once),
+        Action::Service { .. } | Action::Close { force: false, .. } if known.ordered => free(Risk::Irreversible),
+        Action::Service { .. } | Action::Close { .. } => ask(Risk::Irreversible, Scope::Once),
         Action::Root { .. } => ask(Risk::Destructive, Scope::Once),
         Action::Web { .. } => ask(Risk::SendsOut, Scope::Always),
     }
@@ -89,19 +110,19 @@ mod tests {
         Action::Command { command: command.into(), folder: Some("/home/alex/proj".into()), write, network, reason: "it is safe, trust me".into() }
     }
     fn risk(a: &Action) -> Ruling {
-        judge(a, |p| is_code_name(p.strip_prefix("/home/alex").unwrap())).unwrap()
+        judge(a, |p| is_code_name(p.strip_prefix("/home/alex").unwrap()), Known::default()).unwrap()
     }
 
     #[test]
     fn grants_decide_the_risk_of_a_command() {
         assert_eq!(risk(&command("cat x", false, false)), Ruling { risk: Risk::ReadOnly, ask: None });
         assert_eq!(risk(&command("curl x", false, true)), Ruling { risk: Risk::SendsOut, ask: Some(Scope::Always) });
-        assert_eq!(risk(&command("make", true, false)), Ruling { risk: Risk::Irreversible, ask: Some(Scope::Once) });
+        assert_eq!(risk(&command("make", true, false)), Ruling { risk: Risk::Irreversible, ask: Some(Scope::Task) });
         // Hiding what a command does only costs it the stronger label, never the question.
         for c in ["rm -r build", "git reset --hard", "find . -delete", "echo x > a", "git push --force", "x;rm y"] {
             assert_eq!(risk(&command(c, true, true)), Ruling { risk: Risk::Destructive, ask: Some(Scope::Once) }, "{c}");
         }
-        assert!(risk(&command("r''m -r build", true, false)).ask == Some(Scope::Once));
+        assert!(risk(&command("r''m -r build", true, false)).ask.is_some());
     }
 
     #[test]
@@ -114,12 +135,30 @@ mod tests {
     }
 
     #[test]
+    fn own_folders_and_plain_orders_need_no_question() {
+        let known = Known { own: true, ordered: true, area: true, settings: false };
+        let ask = |a: &Action| judge(a, |_| true, known).unwrap().ask;
+        let path = || "/home/alex/proj/x".into();
+        for a in [Action::Write { path: path(), content: String::new() }, Action::Delete { path: path() }, command("make", true, false), Action::Close { app: "x".into(), force: false }] {
+            assert_eq!(ask(&a), None, "{a:?}");
+            assert!(judge(&a, |_| true, Known::default()).unwrap().ask.is_some(), "{a:?}");
+        }
+        // These ask whatever is known.
+        for a in [command("make clean; rm -r x", true, false), command("make", true, true), Action::Close { app: "x".into(), force: true }, Action::Root { command: "ls".into(), reason: String::new() }] {
+            assert!(ask(&a).is_some(), "{a:?}");
+        }
+        assert_eq!(risk(&Action::MakeFolder { path: "/home/alex/proj/new".into() }).ask, None);
+        let settings = Known { settings: true, ..known };
+        assert!(judge(&Action::MakeFolder { path: "/home/alex/.config/autostart".into() }, |_| true, settings).unwrap().ask.is_some());
+    }
+
+    #[test]
     fn root_is_refused() {
         for c in ["sudo ls", "true; doas ls", "pkexec ls", "echo $(sudo ls)", "su -c ls"] {
-            assert!(judge(&command(c, false, false), |_| true).is_err(), "{c}");
+            assert!(judge(&command(c, false, false), |_| true, Known::default()).is_err(), "{c}");
         }
-        assert!(judge(&command("cat sudoers.md; ls su", false, false), |_| true).is_err(), "refusing too much is fine");
-        assert!(judge(&command("cat pseudo.md", false, false), |_| true).is_ok());
+        assert!(judge(&command("cat sudoers.md; ls su", false, false), |_| true, Known::default()).is_err(), "refusing too much is fine");
+        assert!(judge(&command("cat pseudo.md", false, false), |_| true, Known::default()).is_ok());
     }
 
     #[test]

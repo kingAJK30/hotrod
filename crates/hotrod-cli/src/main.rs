@@ -1,3 +1,5 @@
+mod render;
+
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 
@@ -8,6 +10,7 @@ use hotrod_core::api::{Answer, NewFact, NewTask, Problem, Started, Status, UndoR
 use hotrod_core::guard::printable;
 use hotrod_core::store::{LoggedAction, Memory, Rule};
 use hotrod_core::task::{Event, Question, Stop};
+use render::{Look, Markdown, diff, is_diff, short};
 use reqwest::Method;
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
@@ -60,7 +63,7 @@ impl Client {
 }
 
 fn color(code: &str, text: &str) -> String {
-    if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() { format!("\x1b[{code}m{text}\x1b[0m") } else { text.into() }
+    Look::now().paint(code, text)
 }
 fn dim(text: &str) -> String {
     color("2", text)
@@ -95,7 +98,8 @@ async fn run() -> Result<bool> {
             println!("Log cleared.");
         }
         ["log", n] if number(n).is_some() => {
-            println!("{}", printable(&client.send(Method::GET, &format!("actions/{n}"), None::<&()>).await?.text().await?));
+            let text = printable(&client.send(Method::GET, &format!("actions/{n}"), None::<&()>).await?.text().await?);
+            if is_diff(&text) { diff(text.trim_end(), Look::now(), None).iter().for_each(|l| println!("{l}")) } else { println!("{text}") }
         }
         ["memory"] => {
             let known: Vec<Memory> = client.get("memory").await?;
@@ -164,7 +168,7 @@ async fn log(client: &Client) -> Result<()> {
         println!("The log is empty.");
     }
     for a in actions {
-        println!("{:>4}  {}  {}", a.id, printable(&a.summary).replace('\n', " "), dim(&format!("{}, {}{}", a.risk.label(), a.status, if a.can_undo { ", undo with `hotrod undo ".to_owned() + &a.id.to_string() + "`" } else { String::new() })));
+        println!("{:>4}  {}  {}", a.id, short(&printable(&a.summary)), dim(&format!("{}, {}{}", a.risk.label(), a.status, if a.can_undo { ", undo with `hotrod undo ".to_owned() + &a.id.to_string() + "`" } else { String::new() })));
         for (reply, verdict) in a.approvals {
             println!("      {}", dim(&if reply.is_empty() { format!("allowed by {verdict}") } else { format!("you said \"{}\", read as {verdict}", printable(&reply)) }));
         }
@@ -304,33 +308,32 @@ impl Drop for PasswordPrompt {
 
 #[derive(Default)]
 struct Screen {
-    /// Something is on the current line.
-    open: bool,
-    /// "working..." is showing and must be wiped.
-    waiting: bool,
+    /// Such as "working...", while it is showing and must be wiped before anything else.
+    waiting: Option<String>,
     last_text: String,
     current: String,
+    markdown: Markdown,
 }
 
 impl Screen {
     fn wipe(&mut self) {
-        if std::mem::take(&mut self.waiting) {
+        if self.waiting.take().is_some() {
             print!("\r\x1b[K");
         }
     }
     fn wait(&mut self, text: &str) {
+        if self.waiting.as_deref() == Some(text) {
+            return;
+        }
         self.wipe();
-        if std::io::stdout().is_terminal() && !self.open {
+        if std::io::stdout().is_terminal() {
             print!("{}", dim(text));
-            self.waiting = true;
+            self.waiting = Some(text.to_owned());
             let _ = std::io::stdout().flush();
         }
     }
     fn line(&mut self, text: &str) {
         self.wipe();
-        if std::mem::take(&mut self.open) {
-            println!();
-        }
         println!("{text}");
     }
 
@@ -339,20 +342,29 @@ impl Screen {
             Event::Queued => self.wait("waiting for another task..."),
             Event::Thinking => self.wait("working..."),
             Event::Text { text } => {
-                self.wipe();
                 self.current.push_str(&text);
-                print!("{}", printable(&text));
-                self.open = true;
-                let _ = std::io::stdout().flush();
+                for l in self.markdown.push(&printable(&text), Look::now()) {
+                    self.line(&l);
+                }
+                // Lines appear one at a time, since bold and the like can only be drawn once they are complete.
+                self.wait("writing...");
             }
             Event::TextEnd => {
                 self.last_text = std::mem::take(&mut self.current);
-                if std::mem::take(&mut self.open) {
-                    println!();
+                for l in self.markdown.end(Look::now()) {
+                    self.line(&l);
                 }
             }
-            Event::ActionStarted { summary, .. } => {
-                self.line(&dim(&format!("· {}", printable(&summary).replace('\n', "\n  "))));
+            Event::ActionStarted { action, summary, diff: change, .. } => {
+                self.line(&dim(&format!("· {}", short(&printable(&summary)))));
+                if let Some(d) = change.map(|d| printable(&d)).filter(|d| is_diff(d)) {
+                    let lines = diff(&d, Look::now(), Some(30));
+                    let cut = lines.last().is_some_and(|l| l.contains(" more lines"));
+                    lines.iter().for_each(|l| self.line(l));
+                    if cut {
+                        self.line(&dim(&format!("     `hotrod log {action}` shows all of it")));
+                    }
+                }
                 self.wait("running...");
             }
             Event::ActionFinished { action, ok, result, can_undo } => {
@@ -367,7 +379,7 @@ impl Screen {
             Event::Answered { verdict, .. } => {
                 let text = match verdict.as_str() {
                     "once" => "Understood: yes, this once.",
-                    "task" => "Understood: yes, for this task.",
+                    "task" => "Understood: yes, for this conversation.",
                     "always" => "Understood: yes, always.",
                     "no" => "Understood: no.",
                     "revise" => "Understood: do it differently.",
@@ -385,26 +397,28 @@ impl Screen {
         if let Some(n) = &q.note {
             println!("{}", printable(n));
         }
-        println!("{} {}", color(style, &format!("[{}]", q.risk.label())), color("1", &printable(&q.summary)));
-        for l in printable(&q.preview).lines() {
-            println!("  {}", match l.as_bytes().first() {
-                Some(b'+') => color("32", l),
-                Some(b'-') => color("31", l),
-                _ => l.to_owned(),
-            });
+        println!("{} {}", color(style, &format!("[{}]", q.risk.label())), color("1", &short(&printable(&q.summary))));
+        let preview = printable(&q.preview);
+        if is_diff(&preview) {
+            diff(&preview, Look::now(), None).iter().for_each(|l| println!("{l}"));
+        } else {
+            // The whole command, since the line above may have shortened it.
+            preview.lines().for_each(|l| println!("  {l}"));
         }
-        let how = match q.widest {
-            Scope::Once => "Go ahead? This asks every time.",
-            Scope::Task => "Go ahead? You can say yes for just this once or for the whole task.",
-            Scope::Always => "Go ahead? You can say yes for just this once, for the whole task, or always.",
-        };
-        println!("{how}");
+        println!("Go ahead?");
+        if !q.covers.is_empty() {
+            let always = if q.widest == Scope::Always { ", or \"always\"" } else { "" };
+            println!("{}", dim(&format!("Say \"yes for this conversation\"{always} to stop being asked about: {}", printable(&q.covers))));
+        }
     }
 
     fn finish(&mut self, stop: Stop, answer: &str) {
         // The answer has normally been streamed already.
         if !answer.is_empty() && answer.trim() != self.last_text.trim() {
-            self.line(&printable(answer));
+            let mut m = Markdown::default();
+            let mut lines = m.push(&printable(answer), Look::now());
+            lines.extend(m.end(Look::now()));
+            lines.iter().for_each(|l| self.line(l));
         }
         self.wipe();
         match stop {

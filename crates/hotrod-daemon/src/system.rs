@@ -8,7 +8,7 @@ use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -22,11 +22,13 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::config::WebConfig;
+use crate::index::Index;
 
 pub struct Desktop {
     home: PathBuf,
     web: WebConfig,
     key: Option<(String, String)>,
+    index: Arc<Index>,
 }
 
 const LOG_LINES: usize = 120;
@@ -35,7 +37,7 @@ const MAX_PAGE: usize = 3 * 1024 * 1024;
 const ROOT_LIMIT: Duration = Duration::from_secs(600);
 
 impl Desktop {
-    pub fn new(home: PathBuf, web: WebConfig) -> Result<Self> {
+    pub fn new(home: PathBuf, web: WebConfig, index: Arc<Index>) -> Result<Self> {
         if let Some(s) = &web.search {
             web_host(s).map_err(anyhow::Error::msg)?;
             if !s.split(['?', '#']).nth(1).is_some_and(|q| q.contains("{query}")) {
@@ -46,7 +48,7 @@ impl Desktop {
             (Some(h), Some(v)) => Some((h.clone(), std::env::var(v).with_context(|| format!("{v} is not set"))?)),
             _ => None,
         };
-        Ok(Self { home, web, key })
+        Ok(Self { home, web, key, index })
     }
 
     /// Whether this is a search the user set up, which may be on this computer and may need a key.
@@ -94,6 +96,7 @@ impl System for Desktop {
         match probe {
             Probe::Usage => usage().await,
             Probe::Audio => audio().await,
+            Probe::Files { words, folder, days } => self.index.find(words, folder.as_deref(), *days).await,
             Probe::Path { path } => {
                 let path = path.clone();
                 // A network drive that is gone can block for a long time.
@@ -160,6 +163,10 @@ impl System for Desktop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         text.push_str(&run("systemctl", &["--user", "status", "--no-pager", "--lines=8", "--", &unit]).await?.0);
         Ok(Output { text, code, timed_out: false })
+    }
+
+    async fn close(&self, app: &str, force: bool) -> Result<Output> {
+        close(app, force).await
     }
 
     async fn root(&self, command: &str, waiting: &(dyn Fn(u32) + Send + Sync)) -> Result<Output> {
@@ -407,6 +414,92 @@ fn app_name(pid: u32) -> Option<String> {
     Some(name)
 }
 
+/// The program that started a process.
+fn parent(pid: u32) -> Option<u32> {
+    fs::read_to_string(format!("/proc/{pid}/stat")).ok()?.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn owner(pid: u32) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    Some(fs::metadata(format!("/proc/{pid}")).ok()?.uid())
+}
+
+struct Process {
+    id: u32,
+    name: String,
+    mine: bool,
+    parent: Option<u32>,
+}
+
+fn processes() -> Vec<Process> {
+    let me = rustix::process::getuid().as_raw();
+    pids().filter_map(|id| Some(Process { id, name: app_name(id)?.to_lowercase(), mine: owner(id) == Some(me), parent: parent(id) })).collect()
+}
+
+/// The user's processes of a program, and which of them to ask, or why it cannot be closed. Sends nothing.
+fn to_close(app: &str, all: &[Process], force: bool) -> Result<(Vec<u32>, Vec<u32>)> {
+    // Without these there is no session, or no Hotrod to say what happened.
+    const NEEDED: &[&str] = &[
+        "systemd", "dbus-broker", "dbus-broker-launch", "dbus-daemon", "hotrod", "hotrod-daemon", "sway", "hyprland", "niri", "river", "gnome-shell", "kwin_wayland",
+        "plasmashell", "cosmic-comp",
+    ];
+    let wanted = app.trim().to_lowercase();
+    if NEEDED.contains(&wanted.as_str()) {
+        bail!("{app} is part of what keeps this session running, so it is not closed");
+    }
+    let named: Vec<&Process> = all.iter().filter(|p| p.name == wanted).collect();
+    if named.is_empty() {
+        let mut near: Vec<&str> = all.iter().map(|p| p.name.as_str()).filter(|n| wanted.len() > 2 && (n.contains(&wanted) || (n.len() > 3 && wanted.contains(n)))).collect();
+        near.sort();
+        near.dedup();
+        let hint = if near.is_empty() { "Use system_status to see what is.".into() } else { format!("Similar names: {}.", near.join(", ")) };
+        bail!("nothing called {app} is running. {hint}");
+    }
+    let mine: Vec<u32> = named.iter().filter(|p| p.mine).map(|p| p.id).collect();
+    if mine.is_empty() {
+        bail!("{app} belongs to the system, not to the user. If it is part of a system service, stop that with run_as_root and systemctl.");
+    }
+    // Programs with helpers end properly when only the main process is asked.
+    let main = named.iter().filter(|p| p.mine && (force || !p.parent.is_some_and(|q| mine.contains(&q)))).map(|p| p.id).collect();
+    Ok((mine, main))
+}
+
+/// Ask a program to end, wait, and see whether it did.
+async fn close(app: &str, force: bool) -> Result<Output> {
+    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+    let wanted = app.trim().to_lowercase();
+    let (mine, main) = to_close(app, &processes(), force)?;
+    // A handle, unlike a number, cannot come to mean another process in the meantime.
+    let (mut handles, mut refused) = (Vec::new(), None);
+    for p in main {
+        let Some(handle) = Pid::from_raw(p as i32).and_then(|p| pidfd_open(p, PidfdFlags::empty()).ok()) else { continue };
+        if app_name(p).is_some_and(|n| n.to_lowercase() == wanted) {
+            handles.push(handle);
+        }
+    }
+    for h in &handles {
+        if let Err(e) = pidfd_send_signal(h, if force { Signal::KILL } else { Signal::TERM }) && e != rustix::io::Errno::SRCH {
+            refused = Some(e);
+        }
+    }
+    let start = std::time::Instant::now();
+    let left = loop {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let left: Vec<u32> = processes().into_iter().filter(|p| p.mine && p.name == wanted).map(|p| p.id).collect();
+        if left.is_empty() || start.elapsed() > Duration::from_secs(8) {
+            break left;
+        }
+    };
+    let old = left.iter().filter(|p| mine.contains(p)).count();
+    let (text, code) = match (left.is_empty(), old, refused) {
+        (true, ..) => (format!("{app} has ended. All {} of its processes are gone.", mine.len()), 0),
+        (_, _, Some(e)) => (format!("{app} is still running: {e}."), 1),
+        (_, 0, _) => (format!("{app} ended but something started it again, probably a service. Look for one with service_status."), 1),
+        _ => (format!("{app} was asked to close but {old} of its processes are still running after 8 seconds. It may be asking the user something, such as whether to save."), 1),
+    };
+    Ok(Output { text, code: Some(code), timed_out: false })
+}
+
 fn memory_kib(pid: u32) -> Option<u64> {
     let field = |file: &str, key: &str| {
         let text = fs::read_to_string(format!("/proc/{pid}/{file}")).ok()?;
@@ -531,6 +624,20 @@ async fn fetch(address: &str, local: bool, key: Option<&(String, String)>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the choice is tested here. Closing real programs is tested in a VM.
+    #[test]
+    fn chooses_what_to_close() {
+        let p = |id, name: &str, mine, parent| Process { id, name: name.into(), mine, parent: Some(parent) };
+        let all = [p(1, "systemd", true, 0), p(10, "librewolf", true, 1), p(11, "librewolf", true, 10), p(12, "librewolf", false, 1), p(20, "ollama", false, 1)];
+        assert_eq!(to_close("LibreWolf", &all, false).unwrap(), (vec![10, 11], vec![10]));
+        assert_eq!(to_close("librewolf", &all, true).unwrap().1, [10, 11]);
+        let refused = |n: &str| to_close(n, &all, true).unwrap_err().to_string();
+        assert!(refused("systemd").contains("keeps this session"));
+        assert!(refused("ollama").contains("belongs to the system"));
+        assert!(refused("wolf").contains("Similar names: librewolf"));
+        assert!(refused("").contains("nothing called"));
+    }
 
     #[test]
     fn reads_audio_outputs() {

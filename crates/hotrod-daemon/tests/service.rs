@@ -86,6 +86,10 @@ impl System for Pretend {
         self.done.lock().unwrap().push(format!("{} {unit}", verb.name()));
         Ok(Output { text: "active".into(), code: Some(0), timed_out: false })
     }
+    async fn close(&self, app: &str, force: bool) -> anyhow::Result<Output> {
+        self.done.lock().unwrap().push(format!("close {app} {force}"));
+        Ok(Output { text: "still running".into(), code: Some(1), timed_out: false })
+    }
     async fn root(&self, command: &str, waiting: &(dyn Fn(u32) + Send + Sync)) -> anyhow::Result<Output> {
         waiting(1);
         self.done.lock().unwrap().push(format!("root {command}"));
@@ -110,6 +114,7 @@ struct Hotrod {
 
 struct Running {
     id: i64,
+    conversation: i64,
     events: mpsc::UnboundedReceiver<Event>,
 }
 
@@ -133,6 +138,7 @@ async fn hotrod() -> Hotrod {
         store: Arc::new(Store::open(&data.join("hotrod.db")).unwrap()),
         limits: Limits { steps: 8, ..Limits::default() },
         turn: Arc::new(Semaphore::new(1)),
+        sessions: Default::default(),
     };
     let socket = tmp.path().join("api.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -162,7 +168,10 @@ impl Hotrod {
         self.http.get(format!("http://hotrod/v1/{path}")).send().await.unwrap().json().await.unwrap()
     }
     async fn start(&self, text: &str) -> Running {
-        let s: Started = self.post("tasks", NewTask { text: text.into(), conversation: None }).await.json().await.unwrap();
+        self.go_on(text, None).await
+    }
+    async fn go_on(&self, text: &str, conversation: Option<i64>) -> Running {
+        let s: Started = self.post("tasks", NewTask { text: text.into(), conversation }).await.json().await.unwrap();
         let mut stream = self.http.get(format!("http://hotrod/v1/tasks/{}/events", s.task)).send().await.unwrap().bytes_stream();
         let (tx, events) = mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -176,7 +185,7 @@ impl Hotrod {
                 }
             }
         });
-        Running { id: s.task, events }
+        Running { id: s.task, conversation: s.conversation, events }
     }
     async fn reply(&self, r: &Running, q: &Question, text: &str) -> u16 {
         self.post(&format!("tasks/{}/reply", r.id), Answer { question: q.question, text: text.into() }).await.status().as_u16()
@@ -222,14 +231,14 @@ fn edit() -> Reply {
 async fn reading_and_notes_need_no_question_and_can_be_undone() {
     let h = hotrod().await;
     h.script([
-        call("shell", json!({ "command": "grep -r two ." })),
+        call("shell", json!({ "command": "grep -r two proj" })),
         call("write_file", json!({ "path": "notes/b.md", "content": "new" })),
         say("There is one."),
     ]);
     let mut t = h.start("find two").await;
     let (stop, answer, _) = t.finish().await;
     assert_eq!((stop, answer.as_str()), (Stop::Done, "There is one."));
-    assert!(h.model.results.lock().unwrap()[0].contains("./proj/main.rs:two"));
+    assert!(h.model.results.lock().unwrap()[0].contains("proj/main.rs:two"));
     assert_eq!(h.text("notes/b.md"), "new");
     assert_eq!(h.undo().await, 200);
     assert!(!h.home.join("notes/b.md").exists());
@@ -319,18 +328,17 @@ fn again_question(question: u64, q: &Question) -> Question {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn always_is_repeated_back_and_covers_only_that_command() {
+async fn always_covers_only_that_command() {
     let h = hotrod().await;
     let get = |c: &str| call("run_command", json!({ "command": c, "folder": "~/proj", "network": true, "reason": "to look" }));
     h.script([get("echo hi")]);
     h.read_as("always");
     let mut t = h.start("x").await;
     let q = t.question().await;
+    assert!(q.covers.contains("echo hi"), "says what always means before the answer: {}", q.covers);
     h.reply(&t, &q, "yes, always").await;
-    let rule = t.question().await;
-    assert!(rule.summary.contains("standing rule") && rule.summary.contains("echo hi"));
-    h.reply(&t, &rule, "yes").await;
-    t.finish().await;
+    let (_, _, notices) = t.finish().await;
+    assert!(notices[0].contains("standing rule") && notices[0].contains("echo hi"), "{notices:?}");
 
     h.script([get("echo hi")]);
     let (_, _, notices) = h.start("x").await.finish().await;
@@ -462,6 +470,119 @@ async fn services_and_root_always_ask() {
     assert_eq!(*h.system.done.lock().unwrap(), ["restart sync", "root systemctl start a"]);
 }
 
+/// From real use: this took three root commands, three passwords and six questions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_project_is_made_and_deleted_without_a_question() {
+    let h = hotrod().await;
+    let write = |p: &str, t: &str| call("write_file", json!({ "path": p, "content": t }));
+    h.script([
+        call("shell", json!({ "command": "mkdir -p ~/Downloads/greenleaves" })),
+        call("run_as_root", json!({ "command": format!("mkdir -p {}/Downloads/greenleaves", h.home.display()), "reason": "" })),
+        call("make_folder", json!({ "path": "~/Downloads/greenleaves" })),
+        write("~/Downloads/greenleaves/main.c", "int main() {}\n"),
+        write("~/Downloads/greenleaves/Makefile", "all:\n\ttouch built\n"),
+        call("run_command", json!({ "command": "echo ok | cat && touch built", "folder": "~/Downloads/greenleaves", "write": ["~/Downloads/greenleaves"], "reason": "" })),
+    ]);
+    let mut t = h.start("Start a new C project in ~/Downloads called greenleaves").await;
+    let mut diffs = Vec::new();
+    let (mut failed, conversation) = (0, t.conversation);
+    loop {
+        match t.next().await {
+            Event::Question(q) => panic!("asked: {}", q.summary),
+            Event::ActionStarted { diff: Some(d), .. } => diffs.push(d),
+            Event::ActionFinished { ok: false, .. } => failed += 1,
+            Event::Finished { .. } => break,
+            _ => {}
+        }
+    }
+    assert!(diffs.len() == 2 && diffs[0].contains("+int main() {}"), "every diff is still shown: {diffs:?}");
+    assert_eq!(failed, 0);
+    {
+        let results = h.model.results.lock().unwrap();
+        assert!(results[0].contains("make_folder") && results[1].contains("root is not needed"), "{results:?}");
+    }
+    assert!(h.system.done.lock().unwrap().is_empty() && h.home.join("Downloads/greenleaves/built").exists());
+
+    // The user's own file is still a question, also in the same conversation.
+    h.script([edit()]);
+    let mut t = h.go_on("and fix main.rs", Some(conversation)).await;
+    let q = t.question().await;
+    h.reply(&t, &q, "no").await;
+    t.finish().await;
+
+    h.script([call("delete_file", json!({ "path": "~/Downloads/greenleaves" }))]);
+    h.go_on("now please deletes the greenleaves directory you made", Some(conversation)).await.finish().await;
+    assert!(!h.home.join("Downloads/greenleaves").exists());
+    assert_eq!(h.undo().await, 200);
+    assert_eq!(h.text("Downloads/greenleaves/main.c"), "int main() {}\n");
+    // Another conversation did not make it.
+    h.script([call("write_file", json!({ "path": "~/Downloads/greenleaves/main.c", "content": "x" }))]);
+    h.start("x").await.question().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_for_a_folder_covers_its_files_and_nothing_else() {
+    let h = hotrod().await;
+    fs::create_dir(h.home.join("proj/.git")).unwrap();
+    let write = |p: &str| call("write_file", json!({ "path": p, "content": "new" }));
+    h.script([write("proj/a.rs"), write("proj/src/b.rs"), write("proj/.github/ci.yml")]);
+    h.read_as("task");
+    let mut t = h.start("x").await;
+    let q = t.question().await;
+    assert!(q.covers.contains("any file in ~/proj,"), "{}", q.covers);
+    h.reply(&t, &q, "yes for this conversation").await;
+    let q = t.question().await;
+    assert_eq!((q.summary.as_str(), q.covers.as_str()), ("Write ~/proj/.github/ci.yml", ""));
+    h.reply(&t, &q, "no").await;
+    t.finish().await;
+    assert_eq!(h.text("proj/src/b.rs"), "new");
+    // It lasts for the conversation, not beyond.
+    h.script([write("proj/c.rs")]);
+    h.go_on("x", Some(t.conversation)).await.finish().await;
+    h.script([write("proj/d.rs")]);
+    h.read_as("always");
+    let mut t = h.start("x").await;
+    let q = t.question().await;
+    h.reply(&t, &q, "yes, always").await;
+    t.finish().await;
+    h.script([write("proj/e.rs"), call("delete_file", json!({ "path": "proj/src" }))]);
+    let mut t = h.start("x").await;
+    assert_eq!(t.question().await.summary, "Delete ~/proj/src");
+    assert_eq!(h.text("proj/e.rs"), "new");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closes_what_the_user_said_and_admits_failure() {
+    let h = hotrod().await;
+    let close = |n: &str| call("close_app", json!({ "name": n }));
+    h.script([call("shell", json!({ "command": "pkill librewolf" })), close("librewolf")]);
+    h.start("Please stop librewolf").await.finish().await;
+    assert!(h.model.results.lock().unwrap()[0].contains("close_app"));
+    assert!(h.last_result().contains("did not work"));
+    h.script([close("gimp")]);
+    let mut t = h.start("Please stop librewolf").await;
+    let q = t.question().await;
+    h.reply(&t, &q, "no").await;
+    t.finish().await;
+    assert_eq!(*h.system.done.lock().unwrap(), ["close librewolf false"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_in_a_hidden_folder_need_the_user_to_mention_it() {
+    let h = hotrod().await;
+    let look = || call("check_path", json!({ "path": "~/.ssh" }));
+    h.script([look()]);
+    h.start("Where did I store my SSH keys?").await.finish().await;
+    h.script([look()]);
+    let mut t = h.start("tidy up my notes").await;
+    let q = t.question().await;
+    h.reply(&t, &q, "no").await;
+    t.finish().await;
+    h.script([call("read_files", json!({ "paths": ["~/.ssh/id_ed25519"] }))]);
+    h.start("show me my SSH key").await.finish().await;
+    assert!(h.last_result().contains("hidden"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_web_rule_covers_one_site() {
     let h = hotrod().await;
@@ -474,9 +595,7 @@ async fn a_web_rule_covers_one_site() {
     let q = t.question().await;
     h.read_as("always");
     h.reply(&t, &q, "yes, always").await;
-    let rule = t.question().await;
-    assert!(rule.summary.contains("anything on a.example"), "{}", rule.summary);
-    h.reply(&t, &rule, "yes").await;
+    assert!(q.covers.contains("anything on a.example"), "{}", q.covers);
     t.finish().await;
     h.script([open("https://a.example/3"), open("https://a.example.evil/")]);
     let mut t = h.start("x").await;
