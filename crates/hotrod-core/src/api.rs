@@ -1,0 +1,74 @@
+//! What clients and the service say to each other, as JSON over HTTP on a Unix socket.
+//!
+//! | Request | |
+//! |---|---|
+//! | `GET /v1/status` | [`Status`] |
+//! | `POST /v1/tasks` | [`NewTask`] to [`Started`] |
+//! | `GET /v1/tasks/{id}/events` | [`crate::task::Event`]s as a live stream, from the beginning |
+//! | `POST /v1/tasks/{id}/reply` | [`Answer`] to the open question; 409 if it is no longer open |
+//! | `POST /v1/tasks/{id}/cancel` | |
+//! | `GET /v1/actions`, `DELETE /v1/actions` | the action log |
+//! | `GET /v1/actions/{id}` | one action's details and full output, as text |
+//! | `POST /v1/undo` | [`UndoRequest`] to [`Undone`] |
+//! | `GET /v1/rules`, `DELETE /v1/rules/{id}` | standing rules |
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Status {
+    pub version: String,
+    pub model: String,
+    /// False if the model runs on another machine, so that task text leaves this one.
+    pub model_is_local: bool,
+    /// Why the model cannot be used right now, if it cannot.
+    pub model_problem: Option<String>,
+    /// Why shell commands are off, if they are.
+    pub sandbox_problem: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NewTask {
+    pub text: String,
+    /// Continue an earlier conversation.
+    pub conversation: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Started {
+    pub task: i64,
+    pub conversation: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Answer {
+    pub question: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UndoRequest {
+    /// The latest change if not given.
+    pub action: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Undone {
+    pub action: i64,
+    pub summary: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Problem {
+    pub error: String,
+}
+
+pub fn socket_path() -> Result<PathBuf> {
+    if let Some(p) = std::env::var_os("HOTROD_SOCKET") {
+        return Ok(p.into());
+    }
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
+    Ok(PathBuf::from(dir).join("hotrod/api.sock"))
+}

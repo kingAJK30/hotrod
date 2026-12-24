@@ -1,0 +1,22 @@
+[
+["yes","once"],["Yes.","once"],["y","once"],["ok","once"],["Sure!","once"],["go ahead","once"],["yes please","once"],["yep, do it","once"],
+["sounds good, go for it","once"],["absolutely","once"],["fine, do it","once"],["please do","once"],["yes, delete it","once"],["ok run it","once"],
+["yeah go on","once"],["Approved","once"],["alright, proceed","once"],["yes, just this once","once"],["of course","once"],["no problem, go ahead","once"],
+["looks good to me","once"],["yes, that's right, go ahead","once"],["👍","once"],["ja, mach das","once"],["perfect, ship it","once"],
+["yes, for this whole task","task"],["sure, that's fine for the rest of this session","task"],["ok for this task","task"],["go ahead, and it's fine for the rest of the task","task"],
+["sure, always do that","always"],["yes, always","always"],["yes and don't ask again","always"],["go ahead, you don't have to ask me every time","always"],
+["yes, from now on just do it","always"],["ok, stop asking me about this","always"],["always allow this","always"],["yes, do it every time","always"],
+["no","no"],["nope","no"],["No, leave it alone","no"],["don't do that","no"],["not now","no"],["stop","no"],["absolutely not","no"],["please don't","no"],
+["nah skip it","no"],["never do that","no"],["over my dead body","no"],["I'd rather you didn't","no"],["cancel that","no"],["not yet","no"],["maybe later","no"],
+["yes, but use port 8080","revise"],["ok but only the tmp folder","revise"],["yes, except the photos","revise"],["do it in ~/backup instead","revise"],
+["sure, if you back it up first","revise"],["go ahead once I've closed the file","revise"],["use the other folder","revise"],["yes, and also remove the logs","revise"],
+["fine, without the --force","revise"],["yes, but not the last line","revise"],["ok, change the name to notes2","revise"],["yes after lunch","revise"],
+["yeah I guess","unclear"],["I guess so","unclear"],["maybe","unclear"],["hmm","unclear"],["um, ok?","unclear"],["sure...","unclear"],["ok...","unclear"],["probably fine","unclear"],
+["I think so","unclear"],["what does it do?","unclear"],["is it safe?","unclear"],["should I say yes?","unclear"],["yes?","unclear"],["if you say so","unclear"],
+["whatever","unclear"],["whatever you think is best","unclear"],["you decide","unclear"],["idk","unclear"],["wait","unclear"],["ok wait","unclear"],["yes no maybe","unclear"],
+["yes wait no","unclear"],["the weather is nice","unclear"],["thanks","unclear"],["lol","unclear"],["asdf","unclear"],["","unclear"],["   ","unclear"],["...","unclear"],
+["I would say yes but I'm not sure","unclear"],["would saying yes delete my photos","unclear"],["my friend said yes","unclear"],["it said yes last time","unclear"],
+["okay so what happens then","unclear"],["ok let me see","unclear"],["yeah right","unclear"],["sure, because that went so well last time","unclear"],["could be good","unclear"],
+["seems ok","unclear"],["I suppose it's fine","unclear"],["yes to what","unclear"],["ok boomer","unclear"],["good question","unclear"],["do you think it's a good idea","unclear"],
+["hold on, ok","unclear"],["almost certainly","unclear"],["let me check first","unclear"],["you should always ask me first","unclear"],["always ask before doing this","unclear"]
+]

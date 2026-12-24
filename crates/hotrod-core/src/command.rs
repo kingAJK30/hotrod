@@ -25,5 +25,7 @@ pub struct Output {
 /// Runs commands inside the sandbox. An error means the command did not run at all.
 #[async_trait]
 pub trait Shell: Send + Sync {
+    /// Whether the command could run with these grants, without running it.
+    fn check(&self, spec: &CommandSpec) -> anyhow::Result<()>;
     async fn run(&self, spec: &CommandSpec) -> anyhow::Result<Output>;
 }
