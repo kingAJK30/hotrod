@@ -36,7 +36,7 @@ Quickshell panel, delegation, API tools, voice, keyboard and mouse control, 3D m
 
 - **Service:** Rust, running as the user under systemd. It owns the agent loop, sandbox, approvals, memory, log and API.
 - **API:** JSON over HTTP with a live event stream, on a Unix socket only the user can open. The terminal client gets no private access: anything it can do, another client can do.
-- **Model:** any OpenAI-style server. The default is Ollama with `qwen3.8:27b`, and `nomic-embed-text` for the file index. The current 16k context is tight for an agent, so M0 measures how much more fits in 24 GB.
+- **Model:** any OpenAI-style server. The default is Ollama with `gemma4:12b`, thinking on and a 32k context, chosen in M0, and `nomic-embed-text` for the file index. With Ollama, Hotrod uses its native API, because the OpenAI-style one cannot set the context size.
 - **Storage:** one local SQLite database.
 - **Add-ons:** later features that need Python (speech, 3D) run as separate optional processes. v1 needs no Python.
 - **Scheduling:** one task uses the model at a time and others queue. A task waiting on an approval or a long command gives up its turn.
@@ -97,7 +97,9 @@ Indexing watches for changes and processes them when Hotrod and the machine are 
 
 ### M0: Can the local model do this?
 
-The biggest risk is whether a 27B local model is reliable enough at multi-step work, so this comes before any service code. Build a small throwaway agent and run it on five tasks, each in a disposable folder or using recorded output, so it cannot touch the real system:
+**Passed 2026-12-24 with `gemma4:12b`, thinking on.** See [the results](M0-RESULTS.md).
+
+The biggest risk is whether a local model is reliable enough at multi-step work, so this comes before any service code. Build a small throwaway agent and run it on five tasks, each in a disposable folder or using recorded output, so it cannot touch the real system:
 
 1. Find what is using the most RAM and say whether it is a problem.
 2. Diagnose broken audio.
@@ -150,4 +152,5 @@ The full task list at 80% or better, two weeks of daily use, a Home Manager modu
 
 - **Polkit agent:** the password prompt needs one running in the session, which a minimal sway setup may lack. The terminal client may need a text fallback. (M2)
 - **Unprivileged sandboxing:** some distros restrict the user namespaces the sandbox relies on. Hotrod should refuse to run shell commands rather than run them unsandboxed. (M1)
-- **GPU sharing:** whether the embedding model fits beside the main model at the larger context. (M0, M4)
+- **GPU sharing:** settled in M0. `gemma4:12b` and `nomic-embed-text` fit together, peaking at about 12 GB at 32k context.
+- **New tasks:** M0's tools were shaped around its own five tasks. The M2 task list is the first test on tasks the model has not been tuned for.
