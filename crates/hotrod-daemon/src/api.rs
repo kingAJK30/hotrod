@@ -8,12 +8,12 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::Stream;
 use hotrod_core::agent::Agent;
-use hotrod_core::api::{Answer, NewTask, Problem, Started, Status, UndoRequest, Undone};
-use hotrod_core::store::{LoggedAction, Rule};
+use hotrod_core::api::{Answer, NewFact, NewTask, Problem, Started, Status, UndoRequest, Undone};
+use hotrod_core::store::{LoggedAction, Memory, Rule};
 use hotrod_core::task::Task;
 
 use crate::model::Server;
@@ -73,6 +73,8 @@ pub fn router(service: Arc<Service>) -> Router {
         .route("/v1/actions", get(actions).delete(clear))
         .route("/v1/actions/{id}", get(output))
         .route("/v1/undo", post(undo))
+        .route("/v1/memory", get(memories))
+        .route("/v1/memory/{id}", put(edit_memory).delete(forget))
         .route("/v1/rules", get(rules))
         .route("/v1/rules/{id}", delete(remove_rule))
         .with_state(service)
@@ -153,10 +155,24 @@ async fn clear(State(s): S) -> Result<StatusCode, Error> {
 }
 
 async fn undo(State(s): S, Json(r): Json<UndoRequest>) -> Result<Json<Undone>, Error> {
-    let (action, summary, undo) = s.agent.store.undoable(r.action)?.ok_or_else(|| Error(StatusCode::NOT_FOUND, "there is nothing to undo".into()))?;
-    s.agent.files.undo(&undo).map_err(|e| Error(StatusCode::CONFLICT, format!("{summary}: {e:#}")))?;
-    s.agent.store.set_undone(action)?;
+    let done = s.agent.undo(r.action).await.map_err(|e| Error(StatusCode::CONFLICT, format!("{e:#}")))?;
+    let (action, summary) = done.ok_or_else(|| Error(StatusCode::NOT_FOUND, "there is nothing to undo".into()))?;
     Ok(Json(Undone { action, summary }))
+}
+
+async fn memories(State(s): S) -> Result<Json<Vec<Memory>>, Error> {
+    Ok(Json(s.agent.store.memories()?))
+}
+
+async fn edit_memory(State(s): S, Path(id): Path<i64>, Json(new): Json<NewFact>) -> Result<StatusCode, Error> {
+    if new.fact.trim().is_empty() {
+        return Err(Error(StatusCode::BAD_REQUEST, "the memory is empty".into()));
+    }
+    if s.agent.store.edit_memory(id, new.fact.trim())? { Ok(StatusCode::NO_CONTENT) } else { Err(missing("memory")) }
+}
+
+async fn forget(State(s): S, Path(id): Path<i64>) -> Result<StatusCode, Error> {
+    if s.agent.store.forget(id)? { Ok(StatusCode::NO_CONTENT) } else { Err(missing("memory")) }
 }
 
 async fn rules(State(s): S) -> Result<Json<Vec<Rule>>, Error> {

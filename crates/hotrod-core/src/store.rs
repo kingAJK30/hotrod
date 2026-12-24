@@ -24,6 +24,11 @@ CREATE TABLE rules (id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT NOT N
 PRAGMA user_version = 1;
 ";
 
+const MEMORY: &str = "
+CREATE TABLE memory (id INTEGER PRIMARY KEY AUTOINCREMENT, fact TEXT NOT NULL UNIQUE, origin TEXT NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch()));
+PRAGMA user_version = 2;
+";
+
 /// How long full output and undo backups are kept.
 const KEEP_DAYS: i64 = 30;
 
@@ -50,6 +55,16 @@ pub struct Rule {
     pub created: i64,
 }
 
+/// Something Hotrod remembers about the user, their projects or past fixes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Memory {
+    pub id: i64,
+    pub fact: String,
+    /// The request it came from.
+    pub origin: String,
+    pub created: i64,
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         Self::start(Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?)
@@ -62,8 +77,9 @@ impl Store {
     fn start(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         match db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
-            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?,
-            1 => {}
+            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} {MEMORY} COMMIT;"))?,
+            1 => db.execute_batch(&format!("BEGIN; {MEMORY} COMMIT;"))?,
+            2 => {}
             v => bail!("the database is from a newer Hotrod (version {v})"),
         }
         // Anything still open belonged to a service that stopped.
@@ -200,6 +216,28 @@ impl Store {
         Ok(self.db().execute("DELETE FROM rules WHERE id = ?1", [id])? > 0)
     }
 
+    pub fn memories(&self) -> Result<Vec<Memory>> {
+        let db = self.db();
+        let mut q = db.prepare("SELECT id, fact, origin, created FROM memory ORDER BY id")?;
+        Ok(q.query_map([], |r| Ok(Memory { id: r.get(0)?, fact: r.get(1)?, origin: r.get(2)?, created: r.get(3)? }))?.collect::<Result<_, _>>()?)
+    }
+
+    /// Returns the new memory's number, or the old one's if this is already known.
+    pub fn remember(&self, fact: &str, origin: &str) -> Result<i64> {
+        let db = self.db();
+        let origin: String = redact(origin).chars().take(120).collect();
+        db.execute("INSERT OR IGNORE INTO memory (fact, origin) VALUES (?1, ?2)", params![fact, origin])?;
+        Ok(db.query_row("SELECT id FROM memory WHERE fact = ?1", [fact], |r| r.get(0))?)
+    }
+
+    pub fn edit_memory(&self, id: i64, fact: &str) -> Result<bool> {
+        Ok(self.db().execute("UPDATE memory SET fact = ?1 WHERE id = ?2", params![fact, id])? > 0)
+    }
+
+    pub fn forget(&self, id: i64) -> Result<bool> {
+        Ok(self.db().execute("DELETE FROM memory WHERE id = ?1", [id])? > 0)
+    }
+
     /// Clear the log of finished tasks. Returns the actions whose backups are no longer needed.
     pub fn clear_log(&self) -> Result<Vec<i64>> {
         let db = self.db();
@@ -239,6 +277,17 @@ mod tests {
         assert_eq!(s.actions(10).unwrap()[0].approvals, [("yes".to_owned(), "once".to_owned())]);
         s.clear_log().unwrap();
         assert!(s.actions(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_database_from_the_first_version_gains_memory() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        let s = Store::start(db).unwrap();
+        let id = s.remember("Notes live in ~/Notes", "where are my notes?").unwrap();
+        assert_eq!(s.remember("Notes live in ~/Notes", "again").unwrap(), id);
+        assert_eq!(s.memories().unwrap().len(), 1);
+        assert!(s.forget(id).unwrap() && s.memories().unwrap().is_empty());
     }
 
     #[test]

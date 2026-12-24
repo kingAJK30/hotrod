@@ -4,9 +4,9 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use hotrod_core::action::{Risk, Scope};
-use hotrod_core::api::{Answer, NewTask, Problem, Started, Status, UndoRequest, Undone, socket_path};
+use hotrod_core::api::{Answer, NewFact, NewTask, Problem, Started, Status, UndoRequest, Undone, socket_path};
 use hotrod_core::guard::printable;
-use hotrod_core::store::{LoggedAction, Rule};
+use hotrod_core::store::{LoggedAction, Memory, Rule};
 use hotrod_core::task::{Event, Question, Stop};
 use reqwest::Method;
 use rustyline::DefaultEditor;
@@ -22,6 +22,9 @@ const HELP: &str = "Hotrod does things on your computer, asking first when an ac
   hotrod log [number]    what was done, or one action in full
   hotrod log clear       clear the log, which also ends the chance to undo
   hotrod undo [number]   undo the latest change, or a numbered one
+  hotrod memory          what Hotrod remembers
+  hotrod memory edit <number> <new text>
+  hotrod memory remove <number>
   hotrod rules           list standing rules
   hotrod rules remove <number>
   hotrod status          check the service, model and sandbox
@@ -93,6 +96,23 @@ async fn run() -> Result<bool> {
         }
         ["log", n] if number(n).is_some() => {
             println!("{}", printable(&client.send(Method::GET, &format!("actions/{n}"), None::<&()>).await?.text().await?));
+        }
+        ["memory"] => {
+            let known: Vec<Memory> = client.get("memory").await?;
+            if known.is_empty() {
+                println!("Nothing is remembered yet.");
+            }
+            for m in known {
+                println!("{:>4}  {}  {}", m.id, printable(&m.fact), dim(&format!("from \"{}\"", printable(&m.origin).replace('\n', " "))));
+            }
+        }
+        ["memory", "edit", n, ref words @ ..] if number(n).is_some() && !words.is_empty() => {
+            client.send(Method::PUT, &format!("memory/{n}"), Some(&NewFact { fact: words.join(" ") })).await?;
+            println!("Memory changed.");
+        }
+        ["memory", "remove", n] if number(n).is_some() => {
+            client.send(Method::DELETE, &format!("memory/{n}"), None::<&()>).await?;
+            println!("Memory removed.");
         }
         ["rules"] => {
             let rules: Vec<Rule> = client.get("rules").await?;
@@ -206,6 +226,7 @@ async fn task(client: &Client, text: &str, conversation: Option<i64>) -> Result<
     let mut stream = client.send(Method::GET, &format!("tasks/{id}/events"), None::<&()>).await?.bytes_stream();
     let (mut buffer, mut screen) = (Vec::new(), Screen::default());
     let mut stopping = false;
+    let mut prompt: Option<PasswordPrompt> = None;
     loop {
         let chunk = tokio::select! {
             c = stream.next() => c,
@@ -240,12 +261,43 @@ async fn task(client: &Client, text: &str, conversation: Option<i64>) -> Result<
                         }
                     }
                 }
+                Event::Password { process } => {
+                    screen.line(&dim("The system will now ask for your password. Hotrod never sees it."));
+                    prompt = PasswordPrompt::start(process);
+                }
                 Event::Finished { stop, answer } => {
+                    drop(prompt.take());
                     screen.finish(stop, &answer);
                     return Ok((stop, started.conversation));
                 }
-                e => screen.event(e),
+                e => {
+                    if matches!(e, Event::ActionFinished { .. }) {
+                        drop(prompt.take());
+                    }
+                    screen.event(e);
+                }
             }
+        }
+    }
+}
+
+/// The system's own password prompt in this terminal, used when the desktop has none.
+struct PasswordPrompt(tokio::process::Child);
+
+impl PasswordPrompt {
+    fn start(process: u32) -> Option<Self> {
+        if !std::io::stdin().is_terminal() {
+            return None;
+        }
+        tokio::process::Command::new("pkttyagent").args(["--fallback", "--process", &process.to_string()]).spawn().ok().map(Self)
+    }
+}
+
+impl Drop for PasswordPrompt {
+    fn drop(&mut self) {
+        // Ask it to stop, so that it puts the terminal back in order.
+        if let Some(pid) = self.0.id().and_then(|p| rustix::process::Pid::from_raw(p as i32)) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
         }
     }
 }
@@ -323,7 +375,7 @@ impl Screen {
                 };
                 self.line(&dim(text));
             }
-            Event::Question(_) | Event::Finished { .. } => {}
+            Event::Question(_) | Event::Password { .. } | Event::Finished { .. } => {}
         }
     }
 

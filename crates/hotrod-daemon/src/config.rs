@@ -9,6 +9,7 @@ use serde::Deserialize;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub model: ModelConfig,
+    pub web: WebConfig,
     /// More paths to hide from Hotrod, relative to the home folder or absolute.
     pub hidden: Vec<PathBuf>,
 }
@@ -26,6 +27,19 @@ pub struct ModelConfig {
     pub keep_loaded: String,
     /// The environment variable that holds the API key, for servers that need one.
     pub key_variable: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebConfig {
+    /// The search page, with `{query}` where the words go.
+    pub search: String,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self { search: "https://html.duckduckgo.com/html/?q={query}".into() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

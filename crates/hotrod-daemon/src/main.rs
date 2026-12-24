@@ -16,6 +16,7 @@ use hotrod_daemon::api::{Service, router};
 use hotrod_daemon::config::Config;
 use hotrod_daemon::model::Server;
 use hotrod_daemon::sandbox::Sandbox;
+use hotrod_daemon::system::Desktop;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Semaphore;
@@ -75,6 +76,7 @@ async fn main() -> Result<()> {
         Agent {
             model: server.clone(),
             shell,
+            system: Arc::new(Desktop::new(home.clone(), config.web.search)?),
             files: Files::new(home, hidden, data.join("backups")),
             store,
             limits: Limits { context_tokens: config.model.context, think: config.model.thinking, ..Limits::default() },

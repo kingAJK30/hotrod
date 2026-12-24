@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::action::Action;
 use crate::hidden::{Hidden, absolute, real, show};
 use crate::policy::is_code_name;
+use crate::system::AudioChange;
 
 const MAX_TEXT: u64 = 2 * 1024 * 1024;
 const MAX_BACKUP: u64 = 200 * 1024 * 1024;
@@ -46,6 +47,10 @@ pub enum Undo {
     /// Put the backup back, or remove the file if there is none. `now` is what Hotrod left there, `None` for nothing.
     Restore { path: PathBuf, backup: Option<PathBuf>, mode: u32, now: Option<String>, made_dirs: Vec<PathBuf> },
     MoveBack { from: PathBuf, to: PathBuf, made_dirs: Vec<PathBuf> },
+    /// Put a sound setting back. For the default device, `device` is the earlier one.
+    Audio { device: String, change: AudioChange },
+    ForgetAgain { id: i64 },
+    RememberAgain { fact: String },
 }
 
 /// Why a change was not made.
@@ -161,7 +166,7 @@ impl Files {
                 };
                 Prepared { preview, change: Change::Delete { path: path.clone(), before: hash(&data) } }
             }
-            Action::Command { .. } | Action::Read { .. } => return Ok(None),
+            _ => return Ok(None),
         }))
     }
 
@@ -251,7 +256,7 @@ impl Files {
         Ok(())
     }
 
-    /// Reverse a change, unless something else has changed the file since.
+    /// Reverse a file change, unless something else has changed the file since.
     pub fn undo(&self, undo: &Undo) -> Result<()> {
         let changed = |p: &Path| anyhow::anyhow!("{} has changed since, so it was left alone", show(&self.home, p));
         let made = match undo {
@@ -280,6 +285,7 @@ impl Files {
                 rename_new(from, to)?;
                 made_dirs
             }
+            _ => bail!("this is not a file change"),
         };
         // Deepest first. Folders with anything else in them stay.
         for d in made.iter() {

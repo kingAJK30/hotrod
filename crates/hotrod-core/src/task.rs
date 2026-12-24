@@ -21,6 +21,8 @@ pub enum Event {
     ActionStarted { action: i64, summary: String, risk: Risk },
     ActionFinished { action: i64, ok: bool, result: String, can_undo: bool },
     Question(Question),
+    /// The system wants the user's password for this process. A client in a terminal can offer a prompt.
+    Password { process: u32 },
     /// How the user's reply was read.
     Answered { question: u64, verdict: String },
     Notice { text: String },

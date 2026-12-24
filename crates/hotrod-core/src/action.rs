@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::CommandSpec;
 use crate::hidden::show;
+use crate::system::{AudioChange, Probe, ServiceVerb, web_host};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -19,6 +20,16 @@ pub enum Action {
     Edit { path: PathBuf, old_text: String, new_text: String },
     Move { from: PathBuf, to: PathBuf },
     Delete { path: PathBuf },
+    Look { probe: Probe },
+    /// `named` says whether the user's own words fit the device.
+    Audio { device: String, change: AudioChange, named: bool },
+    Service { verb: ServiceVerb, unit: String },
+    /// Runs outside the sandbox, after the system's password prompt.
+    Root { command: String, reason: String },
+    /// `query` is set when this is a search.
+    Web { url: String, query: Option<String> },
+    Remember { fact: String },
+    Forget { id: i64, fact: String },
 }
 
 impl Action {
@@ -31,13 +42,24 @@ impl Action {
         }
     }
 
-    /// Identifies the exact same action again. The model's stated reason is not part of it.
+    /// What an approval for longer than once covers: the exact same action, or for the web, the same site.
     pub fn fingerprint(&self) -> String {
+        if let Action::Web { url, .. } = self {
+            return format!("web {}", web_host(url).unwrap_or_default());
+        }
         let mut same = self.clone();
         if let Action::Command { reason, .. } = &mut same {
             reason.clear();
         }
         crate::files::hash(serde_json::to_string(&same).expect("actions are plain data").as_bytes())
+    }
+
+    /// What a standing rule for this action allows, in words.
+    pub fn rule(&self, home: &Path) -> String {
+        match self {
+            Action::Web { url, .. } => format!("Open or search anything on {}, including addresses that carry text from your files", web_host(url).unwrap_or_default()),
+            _ => format!("exactly this: {}", self.summary(home)),
+        }
     }
 
     /// One line for people, written by Hotrod rather than the model.
@@ -64,6 +86,28 @@ impl Action {
             Action::Edit { path, .. } => format!("Edit {}", s(path)),
             Action::Move { from, to } => format!("Move {} to {}", s(from), s(to)),
             Action::Delete { path } => format!("Delete {}", s(path)),
+            Action::Look { probe } => match probe {
+                Probe::Usage => "Check memory, processor and disk use".into(),
+                Probe::Services { name: None } => "Check for failed services".into(),
+                Probe::Services { name: Some(n) } => format!("Check the service {n}"),
+                Probe::Logs { contains, unit, .. } => {
+                    let about: Vec<&str> = [unit, contains].into_iter().flatten().map(String::as_str).collect();
+                    if about.is_empty() { "Read the system logs".into() } else { format!("Read the system logs about {}", about.join(", ")) }
+                }
+                Probe::Audio => "Check the sound devices".into(),
+            },
+            Action::Audio { device, change, .. } => match change {
+                AudioChange::Default => format!("Play sound through {device}"),
+                AudioChange::Volume(v) => format!("Set the volume of {device} to {v}%"),
+                AudioChange::Mute(true) => format!("Mute {device}"),
+                AudioChange::Mute(false) => format!("Unmute {device}"),
+            },
+            Action::Service { verb, unit } => format!("{}{} your service {unit}", verb.name()[..1].to_uppercase(), &verb.name()[1..]),
+            Action::Root { command, .. } => format!("Run `{}` as root, outside the sandbox", command.trim()),
+            Action::Web { url, query: Some(q) } => format!("Search the web for \"{q}\" on {}", web_host(url).unwrap_or_default()),
+            Action::Web { url, .. } => format!("Open {url}"),
+            Action::Remember { fact } => format!("Remember: {fact}"),
+            Action::Forget { fact, .. } => format!("Forget: {fact}"),
         }
     }
 }

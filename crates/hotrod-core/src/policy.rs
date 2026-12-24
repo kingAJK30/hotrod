@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::action::{Action, Risk, Scope};
+use crate::system::AudioChange;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ruling {
@@ -38,7 +39,7 @@ pub fn judge(action: &Action, is_code: impl Fn(&Path) -> bool) -> Result<Ruling,
     };
     match action {
         Action::Command { command, .. } if ROOT.is_match(command) => {
-            Err("Hotrod cannot run commands as root yet. Tell the user the exact command to run themselves.".into())
+            Err("the sandbox cannot act as root. Use run_as_root, without sudo.".into())
         }
         Action::Command { command, write, network, .. } => match (write.is_empty(), network) {
             (true, false) => Ok(Ruling { risk: Risk::ReadOnly, ask: None }),
@@ -50,6 +51,13 @@ pub fn judge(action: &Action, is_code: impl Fn(&Path) -> bool) -> Result<Ruling,
         Action::Read { .. } => Ok(Ruling { risk: Risk::ReadOnly, ask: None }),
         Action::Write { path, .. } | Action::Edit { path, .. } | Action::Delete { path } => file(is_code(path)),
         Action::Move { from, to } => file(is_code(from) || is_code(to)),
+        Action::Look { .. } => Ok(Ruling { risk: Risk::ReadOnly, ask: None }),
+        // Switching to a device the user did not name may be a wrong guess.
+        Action::Audio { change: AudioChange::Default, named: false, .. } => ask(Risk::Reversible, Scope::Once),
+        Action::Audio { .. } | Action::Remember { .. } | Action::Forget { .. } => Ok(Ruling { risk: Risk::Reversible, ask: None }),
+        Action::Service { .. } => ask(Risk::Irreversible, Scope::Once),
+        Action::Root { .. } => ask(Risk::Destructive, Scope::Once),
+        Action::Web { .. } => ask(Risk::SendsOut, Scope::Always),
     }
 }
 
@@ -94,6 +102,15 @@ mod tests {
             assert_eq!(risk(&command(c, true, true)), Ruling { risk: Risk::Destructive, ask: Some(Scope::Once) }, "{c}");
         }
         assert!(risk(&command("r''m -r build", true, false)).ask == Some(Scope::Once));
+    }
+
+    #[test]
+    fn system_changes() {
+        let audio = |named| Action::Audio { device: "X".into(), change: AudioChange::Default, named };
+        assert_eq!(risk(&audio(true)).ask, None);
+        assert_eq!(risk(&audio(false)).ask, Some(Scope::Once));
+        let root = Action::Root { command: "ls".into(), reason: String::new() };
+        assert_eq!(risk(&root), Ruling { risk: Risk::Destructive, ask: Some(Scope::Once) });
     }
 
     #[test]

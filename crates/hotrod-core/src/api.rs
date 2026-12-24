@@ -10,6 +10,7 @@
 //! | `GET /v1/actions`, `DELETE /v1/actions` | the action log |
 //! | `GET /v1/actions/{id}` | one action's details and full output, as text |
 //! | `POST /v1/undo` | [`UndoRequest`] to [`Undone`] |
+//! | `GET /v1/memory`, `PUT /v1/memory/{id}`, `DELETE /v1/memory/{id}` | what Hotrod remembers; [`NewFact`] to change one |
 //! | `GET /v1/rules`, `DELETE /v1/rules/{id}` | standing rules |
 
 use std::path::PathBuf;
@@ -46,6 +47,11 @@ pub struct Started {
 pub struct Answer {
     pub question: u64,
     pub text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NewFact {
+    pub fact: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

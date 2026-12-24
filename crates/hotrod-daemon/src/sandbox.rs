@@ -62,24 +62,31 @@ impl Args {
     }
 }
 
+/// Where programs are looked for. The service may have been started with a bare environment.
+pub fn search_path() -> OsString {
+    let user = std::env::var("USER").unwrap_or_default();
+    let mut path = std::env::var_os("PATH").unwrap_or_default();
+    path.push(format!(":/run/current-system/sw/bin:/etc/profiles/per-user/{user}/bin:/usr/local/bin:/usr/bin:/bin"));
+    path
+}
+
+/// Find a program, which the variable can set.
+pub fn program(variable: &str, name: &str) -> Result<PathBuf> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .or_else(|| std::env::split_paths(&search_path()).map(|p| p.join(name)).find(|p| p.is_file()))
+        .with_context(|| format!("{name} is not installed, so shell commands are off"))
+}
+
 impl Sandbox {
     /// `home` must have its symlinks resolved.
     pub fn new(home: PathBuf, hidden: Arc<Hidden>) -> Result<Self> {
-        let user = std::env::var("USER").unwrap_or_default();
-        let mut path = std::env::var_os("PATH").unwrap_or_default();
-        path.push(format!(":/run/current-system/sw/bin:/etc/profiles/per-user/{user}/bin:/usr/local/bin:/usr/bin:/bin"));
-        let find = |var: &str, name: &str| -> Result<PathBuf> {
-            std::env::var_os(var)
-                .map(PathBuf::from)
-                .or_else(|| std::env::split_paths(&path).map(|p| p.join(name)).find(|p| p.is_file()))
-                .with_context(|| format!("{name} is not installed, so shell commands are off"))
-        };
         Ok(Self {
-            bwrap: find("HOTROD_BWRAP", "bwrap")?,
-            bash: find("HOTROD_BASH", "bash")?.canonicalize()?,
+            bwrap: program("HOTROD_BWRAP", "bwrap")?,
+            bash: program("HOTROD_BASH", "bash")?.canonicalize()?,
             home,
             hidden,
-            path,
+            path: search_path(),
             read_limit: Duration::from_secs(60),
             granted_limit: Duration::from_secs(600),
         })
