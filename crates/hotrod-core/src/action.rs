@@ -11,7 +11,7 @@ use crate::hidden::show;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     /// A sandboxed command. Without `write` or `network` it can only read.
-    Command { command: String, folder: PathBuf, write: Vec<PathBuf>, network: bool, reason: String },
+    Command { command: String, folder: Option<PathBuf>, write: Vec<PathBuf>, network: bool, reason: String },
     Read { paths: Vec<PathBuf> },
     /// Create a file, or replace its whole content.
     Write { path: PathBuf, content: String },
@@ -50,10 +50,14 @@ impl Action {
                     grants.push(format!("changing files in {}", write.iter().map(s).collect::<Vec<_>>().join(", ")));
                 }
                 if *network {
-                    grants.push(format!("using the network, able to send out anything it reads in {}", s(folder)));
+                    grants.push(match folder {
+                        Some(f) => format!("using the network, able to send out anything it reads in {}", s(f)),
+                        None => "using the network, without seeing any of your files".into(),
+                    });
                 }
                 let with = if grants.is_empty() { String::new() } else { format!(", {}", grants.join(" and ")) };
-                format!("Run `{}` in {}{with}", command.trim(), s(folder))
+                let place = folder.as_ref().map_or(String::new(), |f| format!(" in {}", s(f)));
+                format!("Run `{}`{place}{with}", command.trim())
             }
             Action::Read { paths } => format!("Read {}", paths.iter().map(s).collect::<Vec<_>>().join(", ")),
             Action::Write { path, .. } => format!("Write {}", s(path)),

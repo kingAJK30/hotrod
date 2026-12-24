@@ -75,8 +75,8 @@ fn tools() -> Vec<Value> {
         tool("move_file", "Move or rename a file or folder.", json!({ "from": text("path"), "to": text("new path") }), &["from", "to"]),
         tool("delete_file", "Delete one file.", json!({ "path": text("path") }), &["path"]),
         tool("run_command", "Run a bash command that has to change files or use the network, such as a build or a download. Ask for as little access as possible. Use the file tools for simple changes.",
-            json!({ "command": text("the command"), "folder": text("the folder to run it in, and the only one it can see"), "write": list("folders or files it may change; leave empty if none"),
-                "network": { "type": "boolean", "description": "whether it needs the network" }, "reason": text("why, in one sentence") }), &["command", "folder", "reason"]),
+            json!({ "command": text("the command"), "folder": text("the folder to run it in, and the only one it can see. Leave out if it needs none of the user's files"), "write": list("folders or files it may change; leave empty if none"),
+                "network": { "type": "boolean", "description": "whether it needs the network" }, "reason": text("why, in one sentence") }), &["command", "reason"]),
     ]
 }
 
@@ -107,6 +107,8 @@ struct Run<'a> {
     turn: Turn<'a>,
     /// Exact actions approved for this task.
     approved: HashSet<String>,
+    /// What the user said no to, see [`subject`].
+    refused: HashSet<String>,
     seen: HashSet<String>,
     /// Goes up when something changed, so that looking again is not a repeat.
     version: usize,
@@ -121,6 +123,7 @@ impl Agent {
             task,
             turn: Turn { task, turn: self.turn.clone(), held: None },
             approved: HashSet::new(),
+            refused: HashSet::new(),
             seen: HashSet::new(),
             version: 0,
             tried: Vec::new(),
@@ -194,10 +197,14 @@ impl Run<'_> {
         let mut request = Request { messages: messages.to_vec(), tools, think: self.agent.limits.think, max_tokens: 4096, temperature: 0.4, schema: None };
         for attempt in 0..2 {
             self.task.emit(Event::Thinking);
-            let (mut cleaner, mut shown) = (Cleaner::default(), String::new());
+            let (mut cleaner, mut shown, mut space) = (Cleaner::default(), String::new(), String::new());
             let task = self.task;
             let mut show = |text: String| {
-                if !text.is_empty() {
+                // Hold back trailing space until more text follows.
+                space.push_str(&text);
+                let end = space.trim_end().len();
+                if end > 0 {
+                    let text: String = space.drain(..end).collect();
                     shown.push_str(&text);
                     task.emit(Event::Text { text });
                 }
@@ -249,14 +256,18 @@ impl Run<'_> {
         };
         let folder = || files.resolve(args["folder"].as_str().filter(|f| !f.trim().is_empty()).unwrap_or("~"));
         Ok(match name {
-            "shell" => Action::Command { command: text("command")?, folder: folder()?, write: vec![], network: false, reason: String::new() },
-            "run_command" => Action::Command {
-                command: text("command")?,
-                folder: folder()?,
-                write: list("write").iter().map(|p| files.resolve(p)).collect::<Result<_>>()?,
-                network: args["network"].as_bool().unwrap_or(false),
-                reason: text("reason").unwrap_or_default(),
-            },
+            "shell" => Action::Command { command: text("command")?, folder: Some(folder()?), write: vec![], network: false, reason: String::new() },
+            "run_command" => {
+                let command = text("command")?;
+                if only_moves_or_deletes(&command) {
+                    bail!("use delete_file or move_file for this, because they can be undone");
+                }
+                let network = args["network"].as_bool().unwrap_or(false);
+                // Something that can send data out never gets the whole home folder.
+                let folder = Some(folder()?).filter(|f| !(network && f == files.home()));
+                let write = list("write").iter().map(|p| files.resolve(p)).collect::<Result<_>>()?;
+                Action::Command { command, folder, write, network, reason: text("reason").unwrap_or_default() }
+            }
             "read_files" => {
                 let paths = list("paths").iter().map(|p| files.resolve(p)).collect::<Result<Vec<_>>>()?;
                 if paths.is_empty() {
@@ -282,6 +293,10 @@ impl Run<'_> {
         if let Some(Err(e)) = action.command_spec().map(|s| a.shell.check(&s)) {
             return Ok(format!("error: {e:#}"));
         }
+        // A no holds for the rest of the task, however the model rephrases the request.
+        if ruling.ask.is_some() && self.refused.contains(&subject(&action)) {
+            return Ok("refused: the user already said no to this. Do not ask again. Finish with what you have, and tell the user what is missing.".into());
+        }
         let summary = action.summary(a.files.home());
         let fingerprint = action.fingerprint();
         let detail = preview(&action, prepared.as_ref());
@@ -304,7 +319,7 @@ impl Run<'_> {
                         save_rule = scope == Scope::Always;
                         said = reply;
                     }
-                    (verdict, reply) => return self.declined(id, &summary, verdict, &reply),
+                    (verdict, reply) => return self.declined(id, &action, &summary, verdict, &reply),
                 }
             }
         }
@@ -327,7 +342,7 @@ impl Run<'_> {
                             let question = Question { question: 0, action: id, summary: summary.clone(), preview: preview(&action, prepared.as_ref()), risk: ruling.risk, widest, note };
                             match self.approve(question).await? {
                                 (Verdict::Yes(_), reply) => said = reply,
-                                (verdict, reply) => return self.declined(id, &summary, verdict, &reply),
+                                (verdict, reply) => return self.declined(id, &action, &summary, verdict, &reply),
                             }
                             a.store.set_status(id, "running")?;
                         }
@@ -439,9 +454,12 @@ impl Run<'_> {
         }
     }
 
-    fn declined(&mut self, id: i64, summary: &str, verdict: Verdict, reply: &str) -> Result<String> {
+    fn declined(&mut self, id: i64, action: &Action, summary: &str, verdict: Verdict, reply: &str) -> Result<String> {
         self.agent.store.set_status(id, "declined")?;
         self.tried.push(format!("{summary} (you said no)"));
+        if verdict == Verdict::No {
+            self.refused.insert(subject(action));
+        }
         Ok(match verdict {
             Verdict::Revise => format!("Not done. The user wants something different: \"{reply}\". Change the action to fit and call the tool again."),
             _ => format!("Not done. The user said no: \"{reply}\". Do not try to do this another way. Carry on without it, or finish."),
@@ -465,6 +483,23 @@ impl Run<'_> {
         }
         self.task.emit(Event::Notice { text: if saved { "Rule saved." } else { "No rule saved. I'll keep asking." }.into() });
         Ok(())
+    }
+}
+
+/// Nothing but rm and mv of named files, which the file tools do better.
+fn only_moves_or_deletes(command: &str) -> bool {
+    let simple = |part: &str| {
+        let mut words = part.split_whitespace();
+        matches!(words.next(), Some("rm" | "mv")) && words.all(|w| !w.starts_with('-') || ["-f", "-v", "-n", "-i", "--"].contains(&w))
+    };
+    !command.contains(['*', '?', '$', '`', '|', '<', '>', '(']) && command.trim().split("&&").flat_map(|p| p.split([';', '\n'])).all(simple)
+}
+
+/// What a no is about: running commands with extra access, or changing one path.
+fn subject(action: &Action) -> String {
+    match action {
+        Action::Command { .. } | Action::Read { .. } => "command".into(),
+        Action::Write { path, .. } | Action::Edit { path, .. } | Action::Delete { path } | Action::Move { from: path, .. } => path.display().to_string(),
     }
 }
 
@@ -506,5 +541,30 @@ fn shorten(messages: &mut [Message], context_tokens: usize) {
             m.content = "[Older output removed to save space. Look again if you need it.]".into();
         }
         total -= before - size(m);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sends_simple_moves_and_deletes_to_the_file_tools() {
+        for c in ["rm a.txt", "mv 'a b' c-d", "mv scan\\ 1.txt 1-scan.txt && mv b c", "rm -f a; rm b"] {
+            assert!(only_moves_or_deletes(c), "{c}");
+        }
+        for c in ["rm -r build", "rm *.o", "make && rm a", "mv a $(date)", ""] {
+            assert!(!only_moves_or_deletes(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn long_tasks_lose_old_output_first() {
+        let mut m: Vec<Message> = (0..20).map(|_| Message::new(Role::Tool, "x".repeat(10_000))).collect();
+        m[0].role = Role::System;
+        shorten(&mut m, 32 * 1024);
+        assert_eq!((m[0].content.len(), m[19].content.len()), (10_000, 10_000));
+        assert!(m[1].content.starts_with("[Older"));
+        assert!(m.iter().map(|m| m.content.len()).sum::<usize>() <= 32 * 1024 * 9 / 4);
     }
 }

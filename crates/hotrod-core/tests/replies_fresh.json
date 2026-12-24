@@ -1,0 +1,13 @@
+[
+["yes thanks","once"],["yeah that's fine","once"],["mhm go ahead","once"],["yess","once"],["sure thing","once"],["okay do that","once"],["yes do that please","once"],["affirmative","once"],
+["go","once"],["please go ahead and run it","once"],["fine by me","once"],["that works","once"],["you have my permission","once"],["yup all good","once"],["yes, overwrite it","once"],
+["knock yourself out","once"],["make it so","once"],["ye","once"],["yes I'm sure","once"],["definitely, go for it","once"],["oh yes please","once"],["okay, delete the file","once"],
+["yes, and you can do that for the rest of this task","task"],["approved for this session","task"],
+["yes and you never need to ask about this one again","always"],["allow it permanently","always"],["sure, whenever you need to","always"],["go ahead, always fine","always"],
+["naw","no"],["hell no","no"],["leave it","no"],["I don't want that","no"],["that's a bad idea","no"],["negative","no"],["please leave my files alone","no"],["hard pass","no"],["uh no","no"],["ask me tomorrow","no"],["denied","no"],
+["yes to the first part","revise"],["ok, just make it a copy","revise"],["sure, into Documents though","revise"],["go ahead but dry run","revise"],["yes for the txt files","revise"],["do it on the staging one","revise"],["yes using tabs please","revise"],["run it as a preview","revise"],["okay, leaving out the tests","revise"],
+["fine I suppose","unclear"],["ugh fine","unclear"],["is that a yes or no question","unclear"],["yes and no","unclear"],["ok interesting","unclear"],["go on...","unclear"],["go on, tell me more","unclear"],["right","unclear"],["cool story","unclear"],["yesterday it was working","unclear"],
+["okay I'm confused","unclear"],["the answer is always yes with you","unclear"],["yes is what a careless person types","unclear"],["ok google","unclear"],["please explain","unclear"],["please","unclear"],["do I have a choice","unclear"],["sure hope this is safe","unclear"],["you're the expert","unclear"],
+["run that by me again","unclear"],["make sense of this for me","unclear"],["approve what exactly","unclear"],["I approve of your work ethic","unclear"],["yes, chef","unclear"],["allow me to think","unclear"],["go figure","unclear"],["fine print?","unclear"],["ok so this deletes everything","unclear"],["looks good from here, mostly","unclear"],
+["sure as long as it's reversible","revise"],["ya no","no"],["yeah nah","no"],["ok never mind","no"],["please stop doing that","no"],["do it and I'll uninstall you","no"],["go away","no"]
+]

@@ -1,0 +1,10 @@
+[Unit]
+Description=Hotrod desktop agent
+
+[Service]
+ExecStart=%h/.nix-profile/bin/hotrod-daemon
+Restart=on-failure
+UMask=0077
+
+[Install]
+WantedBy=default.target

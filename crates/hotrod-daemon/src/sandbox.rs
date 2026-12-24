@@ -115,11 +115,13 @@ impl Sandbox {
         a.add(&["--proc", "/proc", "--dev", "/dev", "--size", "536870912", "--tmpfs", "/tmp"]);
 
         let (folder, write) = self.grants(spec)?;
-        a.mount("--ro-bind", &folder, &folder);
+        if let Some(f) = &folder {
+            a.mount("--ro-bind", f, f);
+        }
         for w in &write {
             a.mount("--bind", w, w);
         }
-        let shown: Vec<PathBuf> = std::iter::once(folder.clone()).chain(write).collect();
+        let shown: Vec<PathBuf> = folder.iter().cloned().chain(write).collect();
         let (dirs, files) = self.masks(&shown)?;
         for d in &dirs {
             a.add(&["--perms", "0000"]);
@@ -130,9 +132,9 @@ impl Sandbox {
             a.mount("--ro-bind", notice, f);
         }
 
-        a.env("HOME", self.home.as_os_str());
+        a.env("HOME", if folder.is_some() { self.home.as_os_str() } else { OsStr::new("/tmp") });
         a.env("PATH", &self.path);
-        for (k, v) in [("LANG", "C.UTF-8"), ("TERM", "dumb"), ("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMPT", "0"), ("NO_COLOR", "1"), ("PAGER", "cat")] {
+        for (k, v) in [("LANG", "C.UTF-8"), ("TERM", "dumb"), ("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMPT", "0"), ("NO_COLOR", "1"), ("PAGER", "cat"), ("XDG_CACHE_HOME", "/tmp/.cache"), ("npm_config_cache", "/tmp/.npm")] {
             a.env(k, OsStr::new(v));
         }
         for k in ["TZ", "TZDIR", "LOCALE_ARCHIVE", "SSL_CERT_FILE", "NIX_SSL_CERT_FILE"] {
@@ -140,15 +142,15 @@ impl Sandbox {
                 a.env(k, &v);
             }
         }
-        a.with("--chdir", &[folder.as_os_str()]);
+        a.with("--chdir", &[folder.as_deref().unwrap_or(Path::new("/tmp")).as_os_str()]);
         Ok(a.0)
     }
 
     /// The folder a command sees and the paths it may change, if those are allowed.
-    fn grants(&self, spec: &CommandSpec) -> Result<(PathBuf, Vec<PathBuf>)> {
-        let folder = self.visible(&spec.folder)?;
-        if !folder.is_dir() {
-            bail!("{} is not a folder", show(&self.home, &folder));
+    fn grants(&self, spec: &CommandSpec) -> Result<(Option<PathBuf>, Vec<PathBuf>)> {
+        let folder = spec.folder.as_ref().map(|f| self.visible(f)).transpose()?;
+        if let Some(f) = folder.as_ref().filter(|f| !f.is_dir()) {
+            bail!("{} is not a folder", show(&self.home, f));
         }
         let write = spec.write.iter().map(|w| {
             let w = self.visible(w)?;

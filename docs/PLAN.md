@@ -113,6 +113,8 @@ Run each task five times and record success, steps taken, time and the largest c
 
 ### M1: Service, sandbox and approvals
 
+**Built 2026-12-24.** See [ADR 9](adr/0009-commands-ask-for-access.md) and [ADR 10](adr/0010-two-checks-for-yes.md). Left for later: free-edit directories and safer project commands (M3), and memory limits for commands.
+
 The Rust workspace and Nix flake, the API, the agent loop, the sandboxed shell, the policy rules, natural-language approvals, the action log, undo and the terminal client.
 
 **Done when** tests show that a sandboxed command cannot write files, use the network, reach D-Bus or read hidden files, and that ambiguous replies never approve anything.
@@ -151,6 +153,7 @@ The full task list at 80% or better, two weeks of daily use, a Home Manager modu
 ## To check during the build
 
 - **Polkit agent:** the password prompt needs one running in the session, which a minimal sway setup may lack. The terminal client may need a text fallback. (M2)
+- **Reading approvals:** settled in M1. The first rules let 4 of 60 unclear or negative replies through on a list they had not been tuned on. After a redesign it was 1 of 54 on a new list ("sure sure", since fixed), while about 5 of 26 clear yeses were asked about again. New wordings that go wrong belong in `crates/hotrod-core/tests`.
 - **Unprivileged sandboxing:** some distros restrict the user namespaces the sandbox relies on. Hotrod should refuse to run shell commands rather than run them unsandboxed. (M1)
 - **GPU sharing:** settled in M0. `gemma4:12b` and `nomic-embed-text` fit together, peaking at about 12 GB at 32k context.
 - **New tasks:** M0's tools were shaped around its own five tasks. The M2 task list is the first test on tasks the model has not been tuned for.

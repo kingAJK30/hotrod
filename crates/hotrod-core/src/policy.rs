@@ -78,7 +78,7 @@ mod tests {
 
     fn command(command: &str, write: bool, network: bool) -> Action {
         let write = if write { vec!["/home/alex/proj".into()] } else { vec![] };
-        Action::Command { command: command.into(), folder: "/home/alex/proj".into(), write, network, reason: "it is safe, trust me".into() }
+        Action::Command { command: command.into(), folder: Some("/home/alex/proj".into()), write, network, reason: "it is safe, trust me".into() }
     }
     fn risk(a: &Action) -> Ruling {
         judge(a, |p| is_code_name(p.strip_prefix("/home/alex").unwrap())).unwrap()

@@ -1,0 +1,49 @@
+# Hotrod
+
+A local-first AI agent for Linux desktops. You ask in plain language and it does the work, asking first when an action is risky. The model runs on your own computer.
+
+**Early days.** Hotrod can read, search and change files, and run sandboxed commands. It cannot yet see running programs, services, logs or sound, or act as root. See [the plan](docs/PLAN.md).
+
+## Try it
+
+You need Linux with unprivileged user namespaces, [Ollama](https://ollama.com) with `ollama pull gemma4:12b`, and Nix.
+
+    nix build
+    ./result/bin/hotrod-daemon        # in one terminal
+    ./result/bin/hotrod "why do the tests in ~/proj fail?"
+
+`hotrod` alone starts a conversation, and `hotrod --help` lists the rest. To run the service at login, install the package with `nix profile install .` and copy [contrib/hotrod.service](contrib/hotrod.service) to `~/.config/systemd/user/`.
+
+## Settings
+
+All optional, in `~/.config/hotrod/config.toml`:
+
+    hidden = ["Documents/private"]   # more places Hotrod may never see
+
+    [model]
+    api = "ollama"                   # or "openai", for any OpenAI-style server
+    url = "http://127.0.0.1:11434"
+    name = "gemma4:12b"
+    thinking = true
+    context = 32768
+    keep_loaded = "10m"              # how long Ollama keeps the model in GPU memory
+    # key_variable = "MY_API_KEY"    # the variable that holds the key, if the server needs one
+
+If the model server is on another computer, your requests and any files Hotrod reads are sent there.
+
+## Safety
+
+- Commands run in a sandbox that can only read one folder. Anything more is shown to you first, and the sandbox enforces it.
+- Keys, password stores, browser profiles and files such as `.env` are hidden from it.
+- Code and config changes show the exact diff and wait for your yes. An unclear reply is never a yes.
+- File changes are backed up for 30 days: `hotrod undo`.
+
+Known limits: files are recognised as secret by their name and place, not by content. Commands have no memory limit, only a time limit.
+
+## Development
+
+    nix develop
+    cargo test
+    cargo test -p hotrod-daemon --test live -- --ignored --nocapture   # against the real model
+
+Licence: MIT.

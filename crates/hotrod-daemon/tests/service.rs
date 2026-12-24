@@ -231,6 +231,23 @@ async fn no_and_do_it_differently_change_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_no_holds_however_it_is_rephrased() {
+    let h = hotrod().await;
+    let get = |c: &str| call("run_command", json!({ "command": c, "folder": "~", "network": true, "reason": "to look" }));
+    let other = call("edit_file", json!({ "path": "~/proj/main.rs", "old_text": "one", "new_text": "1" }));
+    h.script([get("curl a"), get("curl b"), get("wget a"), edit(), other]);
+    let mut t = h.start("x").await;
+    let q = t.question().await;
+    assert!(q.summary.contains("without seeing any of your files"), "{}", q.summary);
+    h.reply(&t, &q, "no").await;
+    // The next question is about something else, and a no to that covers the whole file.
+    let q = t.question().await;
+    assert_eq!(q.summary, "Edit ~/proj/main.rs");
+    h.reply(&t, &q, "no").await;
+    t.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_changed_is_shown_again() {
     let h = hotrod().await;
     h.script([edit()]);
@@ -322,6 +339,7 @@ async fn hidden_files_and_broad_grants_are_refused_without_asking() {
         ("run_command", json!({ "command": "true", "folder": "~/proj", "write": ["~"], "reason": "" })),
         ("run_command", json!({ "command": "true", "folder": "~/proj", "write": ["~/missing"], "reason": "" })),
         ("run_command", json!({ "command": "sudo true", "folder": "~/proj", "reason": "" })),
+        ("run_command", json!({ "command": "rm notes/a.md", "folder": "~/notes", "write": ["~/notes"], "reason": "" })),
         ("undo_everything", json!({})),
         ("edit_file", Value::Null),
     ] {

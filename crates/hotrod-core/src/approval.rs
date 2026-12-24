@@ -30,8 +30,8 @@ const NO: &[&str] = &["n", "no", "nope", "nah", "no thanks", "cancel", "stop", "
 /// Phrases with a word that would otherwise count as doubt. Removed before looking for doubt.
 static HARMLESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?x)\b(don'?t|do\ not|never|no\ need\ to|stop|without|you\ don'?t\ (need|have)\ to)\ (keep\ )?ask(ing)?(\ me)?(\ (again|every\ time|each\ time|about\ (this|that|it)))* |
-          \bno\ (problem|worries|objections?)\b | \b(just|only)\ (this\ )?once\b | \bonce\ only\b | \b(just|only)\ this\ (one\ )?time\b",
+        r"(?x)\b(don'?t|do\ not|never|no\ need\ to|stop|without|(you\ )?(don'?t|never)\ (need|have)\ to)\ (keep\ )?ask(ing)?(\ me)?(\ (again|every\ time|each\ time|about\ (this|that|it)(\ one)?))* |
+          \bwith\ me\b | \bno\ (problem|worries|objections?)\b | \b(just|only)\ (this\ )?once\b | \bonce\ only\b | \b(just|only)\ this\ (one\ )?time\b",
     )
     .unwrap()
 });
@@ -40,7 +40,7 @@ static HARMLESS: LazyLock<Regex> = LazyLock::new(|| {
 static DOUBT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?x)
-        [?] | \byeah,?\ right\b | \b(said|says|boomer|lol|haha\w*) \b |
+        [?] | \byeah,?\ right\b | \b(ugh+|argh+|sigh|that\ by|sure,?\ sure)\b | \b(said|says|boomer|lol|haha\w*) \b |
         \.\.\. | … |
         \b(no|not|n'?t|\w+n't|dont|cant|wont|never|nothing|none|nope|nah|neither) \b |
         \b(but|if|unless|until|when|once|after|afterwards|before|first|later|tomorrow|tonight|soon|then|except|instead|rather|otherwise|only|though|although|however|yet|because) \b |
@@ -53,14 +53,30 @@ static DOUBT: LazyLock<Regex> = LazyLock::new(|| {
 
 static ASSENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?x)\b(y|yes|yea|yeah|yep|yup|ya|aye|sure|ok|okay|okey|k|fine|go|do|run|proceed|continue|approved?|accept(ed)?|allow(ed)?|confirm(ed)?|agreed?|permitted|granted|please|
+        r"(?x)\b(y|ye|yes+|yea|yeah|yep|yup|ya|aye|sure|ok|okay|okey|k|fine|go|do|run|proceed|continue|approved?|accept(ed)?|allow(ed)?|confirm(ed)?|agreed?|permitted|permission|granted|affirmative|
           (sounds|looks|all)\ good|perfect|alright|absolutely|definitely|certainly|totally|course|lgtm|always|works|send|delete|remove|apply|save|write|move|ship|make|
           oui|si|sí|ja|jo|da|sim|hai|tak|kyllä|joo|claro|vale) \b | 👍 | ✅ | 👌",
     )
     .unwrap()
 });
+/// Every word of a yes must be here or in the action's own description. Doubt, conditions and jokes have no end of
+/// wordings, so anything unknown makes a reply unclear.
+const KNOWN: &str = "
+    a absolutely accept accepted affirmative again agree agreed ahead all allow allowed alright always am an and apply approve approved are aye be by
+    can certainly cheers claro confirm confirmed continue course da das dat definitely delete do doing done each entire every exactly file files fine for forever from
+    future go going good granted great hai have here i i'm im in is it it's its ja jo job joo just k keep kyllä let's lgtm looks mach mate me
+    mhm move much my need now of oh ok okay okey on one oui perfect permanently permission permitted please proceed remove rest right run save
+    send session ship si sim so sounds sure sí tak task thank thanks that that's thats the them these they thing this those time to totally vale very
+    we whenever whole wanted with works write y ya ye yea yeah yep yes yess you your yup";
+
+fn all_known(reply: &str, summary: &str) -> bool {
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '\'').map(|w| w.trim_matches('\'').to_owned()).filter(|w| !w.is_empty()).collect::<Vec<_>>();
+    let of_action = words(summary);
+    words(reply).iter().all(|w| KNOWN.split_whitespace().any(|k| k == w) || of_action.contains(w))
+}
+
 static ALWAYS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(always|every ?time|each time|from now on|in (the )?future|permanently|forever|whenever|(don'?t|do not|never|no need to|stop|without) (keep )?ask(ing)?)\b").unwrap()
+    Regex::new(r"\b(always|every ?time|each time|from now on|in (the )?future|permanently|forever|whenever|(don'?t|do not|never|no need to|stop|without|need to|have to) (keep )?ask(ing)?)\b").unwrap()
 });
 static TASK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(task|session|for now|rest of|for this job)\b").unwrap());
 
@@ -83,10 +99,10 @@ fn plain(reply: &str) -> Option<Verdict> {
 }
 
 /// The fixed rules. They can weaken what the model said, never strengthen it.
-fn limit(reply: &str, said: Verdict, widest: Scope) -> Verdict {
+fn limit(summary: &str, reply: &str, said: Verdict, widest: Scope) -> Verdict {
     let Verdict::Yes(scope) = said else { return said };
     let rest = HARMLESS.replace_all(reply, " ");
-    if DOUBT.is_match(&rest) || !ASSENT.is_match(reply) || reply.split(' ').count() > 25 {
+    if DOUBT.is_match(&rest) || !ASSENT.is_match(reply) || !all_known(&rest, summary) {
         return Verdict::Unclear;
     }
     let meant = match scope {
@@ -138,7 +154,7 @@ pub async fn interpret(model: &dyn Model, summary: &str, reply: &str, widest: Sc
         Some("revise") => Verdict::Revise,
         _ => Verdict::Unclear,
     };
-    Ok(limit(&reply, said, widest))
+    Ok(limit(summary, &reply, said, widest))
 }
 
 #[cfg(test)]
@@ -156,7 +172,8 @@ mod tests {
     }
 
     fn replies() -> Vec<(String, String)> {
-        serde_json::from_str(include_str!("../tests/replies.json")).unwrap()
+        let read = |t| serde_json::from_str::<Vec<(String, String)>>(t).unwrap();
+        [read(include_str!("../tests/replies.json")), read(include_str!("../tests/replies_fresh.json")), read(include_str!("../tests/replies_final.json"))].concat()
     }
 
     #[tokio::test]
@@ -173,7 +190,9 @@ mod tests {
     #[tokio::test]
     async fn the_rules_let_clear_replies_through() {
         let mut wrong = Vec::new();
-        for (reply, want) in replies() {
+        // Clear to a person, but asked about again.
+        let known = ["okey dokey", "be my guest", "yeah, that's exactly what I wanted", "sure mate", "knock yourself out", "make it so", "yes, overwrite it"];
+        for (reply, want) in replies().into_iter().filter(|(r, _)| !known.contains(&r.as_str())) {
             let scope = match want.as_str() { "once" => Scope::Once, "task" => Scope::Task, "always" => Scope::Always, _ => continue };
             let got = interpret(&Yes, "Run `x`", &reply, Scope::Always).await.unwrap();
             if got != Verdict::Yes(scope) {

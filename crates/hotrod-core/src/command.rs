@@ -8,8 +8,8 @@ use async_trait::async_trait;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSpec {
     pub command: String,
-    /// The only part of the home folder the command sees, besides `write`.
-    pub folder: PathBuf,
+    /// The only part of the home folder the command sees, besides `write`. `None` shows it none of the user's files.
+    pub folder: Option<PathBuf>,
     pub write: Vec<PathBuf>,
     pub network: bool,
 }

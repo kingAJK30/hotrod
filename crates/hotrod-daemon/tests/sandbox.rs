@@ -45,7 +45,7 @@ fn home() -> Home {
 
 impl Home {
     fn spec(&self, command: &str) -> CommandSpec {
-        CommandSpec { command: command.into(), folder: self.path.clone(), write: vec![], network: false }
+        CommandSpec { command: command.into(), folder: Some(self.path.clone()), write: vec![], network: false }
     }
 
     async fn run(&self, command: &str) -> Output {
@@ -135,7 +135,7 @@ async fn cannot_read_hidden_files() {
     assert_eq!(h.run("cat proj/.env.example").await.text, "KEY=changeme");
     // Asking for a hidden folder directly is refused.
     for folder in [".ssh", ".local/share/hotrod"] {
-        assert!(h.sandbox.run(&CommandSpec { folder: h.path.join(folder), ..h.spec("ls") }).await.is_err());
+        assert!(h.sandbox.run(&CommandSpec { folder: Some(h.path.join(folder)), ..h.spec("ls") }).await.is_err());
     }
 }
 
@@ -169,8 +169,10 @@ async fn a_write_grant_covers_only_that_folder() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sees_only_the_folder_it_was_given() {
     let h = home();
-    let out = h.sandbox.run(&CommandSpec { folder: h.path.join("notes"), ..h.spec("ls -A ..; pwd") }).await.unwrap();
+    let out = h.sandbox.run(&CommandSpec { folder: Some(h.path.join("notes")), ..h.spec("ls -A ..; pwd") }).await.unwrap();
     assert_eq!(out.text, format!("notes\n{}/notes\n", h.path.display()));
+    let none = h.sandbox.run(&CommandSpec { folder: None, ..h.spec(&format!("pwd; ls {}", h.path.display())) }).await.unwrap();
+    assert!(none.text.starts_with("/tmp\n") && none.text.contains("No such file"), "{none:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
