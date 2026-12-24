@@ -554,6 +554,7 @@ dependencies = [
  "hotrod-core",
  "reqwest",
  "rustyline",
+ "serde",
  "serde_json",
  "tokio",
 ]

@@ -63,7 +63,7 @@ impl Home {
 #[tokio::test(flavor = "multi_thread")]
 async fn reads_and_reports() {
     let h = home();
-    h.sandbox.check().await.unwrap();
+    h.sandbox.try_out().await.unwrap();
     let out = h.run("cat notes/a.md; echo oops >&2; exit 3").await;
     assert_eq!((out.text.as_str(), out.code), ("hellooops\n", Some(3)));
 }

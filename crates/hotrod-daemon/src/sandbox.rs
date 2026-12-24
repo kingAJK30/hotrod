@@ -85,8 +85,8 @@ impl Sandbox {
         })
     }
 
-    /// Check that the sandbox works on this machine. Some distros restrict user namespaces.
-    pub async fn check(&self) -> Result<()> {
+    /// Try the sandbox on this machine. Some distros restrict user namespaces.
+    pub async fn try_out(&self) -> Result<()> {
         let mut cmd = tokio::process::Command::new(&self.bwrap);
         cmd.args(["--unshare-all", "--unshare-user", "--disable-userns", "--ro-bind", "/", "/", "--"]);
         let out = cmd.arg(&self.bash).args(["-c", ":"]).stdin(Stdio::null()).output().await?;
@@ -114,20 +114,12 @@ impl Sandbox {
         }
         a.add(&["--proc", "/proc", "--dev", "/dev", "--size", "536870912", "--tmpfs", "/tmp"]);
 
-        let folder = self.visible(&spec.folder)?;
-        if !folder.is_dir() {
-            bail!("{} is not a folder", show(&self.home, &folder));
-        }
+        let (folder, write) = self.grants(spec)?;
         a.mount("--ro-bind", &folder, &folder);
-        let mut shown = vec![folder.clone()];
-        for w in &spec.write {
-            let w = self.visible(w)?;
-            if self.home.starts_with(&w) || self.hidden.contains_root(&w) {
-                bail!("{} is too broad to make writable, because it holds hidden files", show(&self.home, &w));
-            }
-            a.mount("--bind", &w, &w);
-            shown.push(w);
+        for w in &write {
+            a.mount("--bind", w, w);
         }
+        let shown: Vec<PathBuf> = std::iter::once(folder.clone()).chain(write).collect();
         let (dirs, files) = self.masks(&shown)?;
         for d in &dirs {
             a.add(&["--perms", "0000"]);
@@ -150,6 +142,22 @@ impl Sandbox {
         }
         a.with("--chdir", &[folder.as_os_str()]);
         Ok(a.0)
+    }
+
+    /// The folder a command sees and the paths it may change, if those are allowed.
+    fn grants(&self, spec: &CommandSpec) -> Result<(PathBuf, Vec<PathBuf>)> {
+        let folder = self.visible(&spec.folder)?;
+        if !folder.is_dir() {
+            bail!("{} is not a folder", show(&self.home, &folder));
+        }
+        let write = spec.write.iter().map(|w| {
+            let w = self.visible(w)?;
+            if self.home.starts_with(&w) || self.hidden.contains_root(&w) {
+                bail!("{} is too broad to make writable, because it holds hidden files", show(&self.home, &w));
+            }
+            Ok(w)
+        });
+        Ok((folder, write.collect::<Result<_>>()?))
     }
 
     /// Resolve a path the command asks to see, refusing anything outside the home folder or hidden.
@@ -220,6 +228,10 @@ impl Sandbox {
 
 #[async_trait]
 impl Shell for Sandbox {
+    fn check(&self, spec: &CommandSpec) -> Result<()> {
+        self.grants(spec).map(drop)
+    }
+
     async fn run(&self, spec: &CommandSpec) -> Result<Output> {
         let mut notice = tempfile::NamedTempFile::new()?;
         notice.write_all(NOTICE.as_bytes())?;

@@ -1,1 +1,365 @@
-fn main(){}
+use std::io::{IsTerminal, Write};
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, bail};
+use futures_util::StreamExt;
+use hotrod_core::action::{Risk, Scope};
+use hotrod_core::api::{Answer, NewTask, Problem, Started, Status, UndoRequest, Undone, socket_path};
+use hotrod_core::guard::printable;
+use hotrod_core::store::{LoggedAction, Rule};
+use hotrod_core::task::{Event, Question, Stop};
+use reqwest::Method;
+use rustyline::DefaultEditor;
+use rustyline::error::ReadlineError;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+const HELP: &str = "Hotrod does things on your computer, asking first when an action is risky.
+
+  hotrod \"why is my build failing?\"   one request
+  hotrod                              a conversation
+
+  hotrod log [number]    what was done, or one action in full
+  hotrod log clear       clear the log, which also ends the chance to undo
+  hotrod undo [number]   undo the latest change, or a numbered one
+  hotrod rules           list standing rules
+  hotrod rules remove <number>
+  hotrod status          check the service, model and sandbox
+
+When Hotrod asks, answer in your own words. Ctrl-C stops the current task.";
+
+struct Client {
+    http: reqwest::Client,
+}
+
+impl Client {
+    fn new() -> Result<Self> {
+        Ok(Self { http: reqwest::Client::builder().unix_socket(socket_path()?).build()? })
+    }
+
+    async fn send(&self, method: Method, path: &str, body: Option<&impl Serialize>) -> Result<reqwest::Response> {
+        let mut r = self.http.request(method, format!("http://hotrod/v1/{path}"));
+        if let Some(b) = body {
+            r = r.json(b);
+        }
+        let r = r.send().await.context("Hotrod is not running. Start it with `hotrod-daemon`, or `systemctl --user start hotrod` if you installed the service")?;
+        if r.status().is_success() {
+            return Ok(r);
+        }
+        let status = r.status();
+        let text = r.text().await.unwrap_or_default();
+        bail!("{}", serde_json::from_str::<Problem>(&text).map_or(format!("{status} {text}"), |p| p.error))
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        Ok(self.send(Method::GET, path, None::<&()>).await?.json().await?)
+    }
+}
+
+fn color(code: &str, text: &str) -> String {
+    if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() { format!("\x1b[{code}m{text}\x1b[0m") } else { text.into() }
+}
+fn dim(text: &str) -> String {
+    color("2", text)
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("{e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<bool> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let client = Client::new()?;
+    match args[..] {
+        ["-h" | "--help" | "help"] => println!("{HELP}"),
+        ["-V" | "--version"] => println!("hotrod {}", env!("CARGO_PKG_VERSION")),
+        [] => return chat(&client).await,
+        ["status"] => return status(&client).await,
+        ["undo"] => undo(&client, None).await?,
+        ["undo", n] if number(n).is_some() => undo(&client, number(n)).await?,
+        ["log"] => log(&client).await?,
+        ["log", "clear"] => {
+            client.send(Method::DELETE, "actions", None::<&()>).await?;
+            println!("Log cleared.");
+        }
+        ["log", n] if number(n).is_some() => {
+            println!("{}", printable(&client.send(Method::GET, &format!("actions/{n}"), None::<&()>).await?.text().await?));
+        }
+        ["rules"] => {
+            let rules: Vec<Rule> = client.get("rules").await?;
+            if rules.is_empty() {
+                println!("There are no standing rules.");
+            }
+            for r in rules {
+                println!("{:>4}  always allowed: {}", r.id, printable(&r.summary));
+            }
+        }
+        ["rules", "remove", n] if number(n).is_some() => {
+            client.send(Method::DELETE, &format!("rules/{n}"), None::<&()>).await?;
+            println!("Rule removed.");
+        }
+        [flag, ..] if flag.starts_with('-') => bail!("unknown option {flag}\n\n{HELP}"),
+        // Anything else is a request in plain language.
+        _ => {
+            let (stop, _) = task(&client, &args.join(" "), None).await?;
+            return Ok(stop == Stop::Done);
+        }
+    }
+    Ok(true)
+}
+
+fn number(s: &str) -> Option<i64> {
+    s.parse().ok()
+}
+
+async fn status(client: &Client) -> Result<bool> {
+    let s: Status = client.get("status").await?;
+    println!("Hotrod {}", s.version);
+    println!("Model    {}{}", s.model, s.model_problem.as_ref().map_or(", ready".into(), |p| format!(": {}", printable(p))));
+    if !s.model_is_local {
+        println!("         This model is not on this computer, so your requests and file contents are sent there.");
+    }
+    println!("Sandbox  {}", s.sandbox_problem.as_ref().map_or("working".into(), |p| printable(p)));
+    Ok(s.model_problem.is_none() && s.sandbox_problem.is_none())
+}
+
+async fn undo(client: &Client, action: Option<i64>) -> Result<()> {
+    let u: Undone = client.send(Method::POST, "undo", Some(&UndoRequest { action })).await?.json().await?;
+    println!("Undone: {} {}", printable(&u.summary), dim(&format!("(action {})", u.action)));
+    Ok(())
+}
+
+async fn log(client: &Client) -> Result<()> {
+    let actions: Vec<LoggedAction> = client.get("actions").await?;
+    if actions.is_empty() {
+        println!("The log is empty.");
+    }
+    for a in actions {
+        println!("{:>4}  {}  {}", a.id, printable(&a.summary).replace('\n', " "), dim(&format!("{}, {}{}", a.risk.label(), a.status, if a.can_undo { ", undo with `hotrod undo ".to_owned() + &a.id.to_string() + "`" } else { String::new() })));
+        for (reply, verdict) in a.approvals {
+            println!("      {}", dim(&if reply.is_empty() { format!("allowed by {verdict}") } else { format!("you said \"{}\", read as {verdict}", printable(&reply)) }));
+        }
+    }
+    Ok(())
+}
+
+async fn chat(client: &Client) -> Result<bool> {
+    let s: Status = client.get("status").await?;
+    for p in [s.model_problem, s.sandbox_problem].into_iter().flatten() {
+        println!("{}", color("33", &printable(&p)));
+    }
+    println!("{}", dim("Ask for anything. `undo` reverses the latest change; Ctrl-D leaves."));
+    let mut conversation = None;
+    loop {
+        let Some(text) = read_line("> ").await? else { return Ok(true) };
+        match text.trim() {
+            "" => continue,
+            "exit" | "quit" => return Ok(true),
+            "undo" => {
+                if let Err(e) = undo(client, None).await {
+                    println!("{}", printable(&format!("{e:#}")));
+                }
+            }
+            text => match task(client, text, conversation).await {
+                Ok((_, c)) => conversation = Some(c),
+                Err(e) => println!("{}", color("31", &printable(&format!("{e:#}")))),
+            },
+        }
+    }
+}
+
+/// One line from the user. `None` means they are done.
+async fn read_line(prompt: &'static str) -> Result<Option<String>> {
+    tokio::task::spawn_blocking(move || {
+        thread_local!(static EDITOR: std::cell::RefCell<Option<DefaultEditor>> = const { std::cell::RefCell::new(None) });
+        EDITOR.with_borrow_mut(|e| {
+            if e.is_none() {
+                *e = Some(DefaultEditor::new()?);
+            }
+            let editor = e.as_mut().expect("just set");
+            match editor.readline(prompt) {
+                Ok(l) => {
+                    let _ = editor.add_history_entry(&l);
+                    Ok(Some(l))
+                }
+                Err(ReadlineError::Eof | ReadlineError::Interrupted) => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        })
+    }).await?
+}
+
+/// Run one task to its end, showing events and answering questions.
+async fn task(client: &Client, text: &str, conversation: Option<i64>) -> Result<(Stop, i64)> {
+    let new = NewTask { text: text.into(), conversation };
+    let started: Started = client.send(Method::POST, "tasks", Some(&new)).await?.json().await?;
+    let id = started.task;
+    let mut stream = client.send(Method::GET, &format!("tasks/{id}/events"), None::<&()>).await?.bytes_stream();
+    let (mut buffer, mut screen) = (Vec::new(), Screen::default());
+    let mut stopping = false;
+    loop {
+        let chunk = tokio::select! {
+            c = stream.next() => c,
+            _ = tokio::signal::ctrl_c() => {
+                if stopping {
+                    bail!("stopped waiting; the task may still be ending");
+                }
+                stopping = true;
+                client.send(Method::POST, &format!("tasks/{id}/cancel"), None::<&()>).await?;
+                continue;
+            }
+        };
+        buffer.extend_from_slice(&chunk.context("Hotrod stopped in the middle of the task")??);
+        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            let Some(data) = line.trim().strip_prefix("data:") else { continue };
+            match serde_json::from_str(data.trim())? {
+                Event::Question(q) => {
+                    screen.question(&q);
+                    let reply = if std::io::stdin().is_terminal() { read_line("Your answer: ").await? } else { None };
+                    match reply {
+                        Some(text) => {
+                            let answer = Answer { question: q.question, text };
+                            if let Err(e) = client.send(Method::POST, &format!("tasks/{id}/reply"), Some(&answer)).await {
+                                screen.line(&color("33", &printable(&format!("{e:#}"))));
+                            }
+                        }
+                        // Leaving without an answer is never a yes.
+                        None => {
+                            client.send(Method::POST, &format!("tasks/{id}/cancel"), None::<&()>).await?;
+                        }
+                    }
+                }
+                Event::Finished { stop, answer } => {
+                    screen.finish(stop, &answer);
+                    return Ok((stop, started.conversation));
+                }
+                e => screen.event(e),
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Screen {
+    /// Something is on the current line.
+    open: bool,
+    /// "working..." is showing and must be wiped.
+    waiting: bool,
+    last_text: String,
+    current: String,
+}
+
+impl Screen {
+    fn wipe(&mut self) {
+        if std::mem::take(&mut self.waiting) {
+            print!("\r\x1b[K");
+        }
+    }
+    fn wait(&mut self, text: &str) {
+        self.wipe();
+        if std::io::stdout().is_terminal() && !self.open {
+            print!("{}", dim(text));
+            self.waiting = true;
+            let _ = std::io::stdout().flush();
+        }
+    }
+    fn line(&mut self, text: &str) {
+        self.wipe();
+        if std::mem::take(&mut self.open) {
+            println!();
+        }
+        println!("{text}");
+    }
+
+    fn event(&mut self, e: Event) {
+        match e {
+            Event::Queued => self.wait("waiting for another task..."),
+            Event::Thinking => self.wait("working..."),
+            Event::Text { text } => {
+                self.wipe();
+                self.current.push_str(&text);
+                print!("{}", printable(&text));
+                self.open = true;
+                let _ = std::io::stdout().flush();
+            }
+            Event::TextEnd => {
+                self.last_text = std::mem::take(&mut self.current);
+                if std::mem::take(&mut self.open) {
+                    println!();
+                }
+            }
+            Event::ActionStarted { summary, .. } => {
+                self.line(&dim(&format!("· {}", printable(&summary).replace('\n', "\n  "))));
+                self.wait("running...");
+            }
+            Event::ActionFinished { action, ok, result, can_undo } => {
+                self.wipe();
+                if !ok {
+                    self.line(&dim(&format!("  {}", printable(&result))));
+                } else if can_undo {
+                    self.line(&dim(&format!("  done, `hotrod undo {action}` reverses it")));
+                }
+            }
+            Event::Notice { text } => self.line(&color("33", &printable(&text))),
+            Event::Answered { verdict, .. } => {
+                let text = match verdict.as_str() {
+                    "once" => "Understood: yes, this once.",
+                    "task" => "Understood: yes, for this task.",
+                    "always" => "Understood: yes, always.",
+                    "no" => "Understood: no.",
+                    "revise" => "Understood: do it differently.",
+                    _ => return,
+                };
+                self.line(&dim(text));
+            }
+            Event::Question(_) | Event::Finished { .. } => {}
+        }
+    }
+
+    fn question(&mut self, q: &Question) {
+        let style = if q.risk >= Risk::Irreversible { "1;31" } else { "1;33" };
+        self.line("");
+        if let Some(n) = &q.note {
+            println!("{}", printable(n));
+        }
+        println!("{} {}", color(style, &format!("[{}]", q.risk.label())), color("1", &printable(&q.summary)));
+        for l in printable(&q.preview).lines() {
+            println!("  {}", match l.as_bytes().first() {
+                Some(b'+') => color("32", l),
+                Some(b'-') => color("31", l),
+                _ => l.to_owned(),
+            });
+        }
+        let how = match q.widest {
+            Scope::Once => "Go ahead? This asks every time.",
+            Scope::Task => "Go ahead? You can say yes for just this once or for the whole task.",
+            Scope::Always => "Go ahead? You can say yes for just this once, for the whole task, or always.",
+        };
+        println!("{how}");
+    }
+
+    fn finish(&mut self, stop: Stop, answer: &str) {
+        // The answer has normally been streamed already.
+        if !answer.is_empty() && answer.trim() != self.last_text.trim() {
+            self.line(&printable(answer));
+        }
+        self.wipe();
+        match stop {
+            Stop::Done => {}
+            Stop::Cancelled => self.line(&dim("Stopped.")),
+            Stop::StepLimit | Stop::TimeLimit => self.line(&dim("I reached my limit for one task.")),
+            Stop::Error => {}
+        }
+    }
+}
