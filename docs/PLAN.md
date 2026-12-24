@@ -153,7 +153,7 @@ The full task list at 80% or better, two weeks of daily use, a Home Manager modu
 ## To check during the build
 
 - **Polkit agent:** the password prompt needs one running in the session, which a minimal sway setup may lack. The terminal client may need a text fallback. (M2)
-- **Reading approvals:** settled in M1. The first rules let 4 of 60 unclear or negative replies through on a list they had not been tuned on. After a redesign it was 1 of 54 on a new list ("sure sure", since fixed), while about 5 of 26 clear yeses were asked about again. New wordings that go wrong belong in `crates/hotrod-core/tests`.
+- **Reading approvals:** settled in M1. The first rules let 4 of 56 unclear or negative replies through on a list they had not been tuned on. After a redesign it was 1 of 54 on a new list ("sure sure", since fixed), while about 5 of 26 clear yeses were asked about again. New wordings that go wrong belong in `crates/hotrod-core/tests`.
 - **Unprivileged sandboxing:** some distros restrict the user namespaces the sandbox relies on. Hotrod should refuse to run shell commands rather than run them unsandboxed. (M1)
 - **GPU sharing:** settled in M0. `gemma4:12b` and `nomic-embed-text` fit together, peaking at about 12 GB at 32k context.
 - **New tasks:** M0's tools were shaped around its own five tasks. The M2 task list is the first test on tasks the model has not been tuned for.
