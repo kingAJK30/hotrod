@@ -32,7 +32,8 @@ impl Look {
 #[derive(Default)]
 pub struct Markdown {
     line: String,
-    fence: bool,
+    /// Inside a code block, and what kind of code it says it is.
+    fence: Option<String>,
 }
 
 impl Markdown {
@@ -53,7 +54,7 @@ impl Markdown {
         if !line.trim().is_empty() {
             self.draw(line.trim_end(), look, &mut out);
         }
-        self.fence = false;
+        self.fence = None;
         out
     }
 
@@ -63,11 +64,14 @@ impl Markdown {
         }
         let body = line.trim_start();
         let indent = line.len() - body.len();
-        if body.starts_with("```") {
-            self.fence = !self.fence;
+        if let Some(kind) = body.strip_prefix("```") {
+            self.fence = if self.fence.is_some() { None } else { Some(kind.trim().to_lowercase()) };
             return;
         }
-        if self.fence {
+        if let Some(kind) = &self.fence {
+            if ["diff", "patch"].contains(&kind.as_str()) {
+                return written_diff(line, look, out);
+            }
             return out.push(look.paint("36", &format!("  {line}")));
         }
         if body.len() >= 3 && ["-", "*", "_"].iter().any(|c| body.replace(' ', "").chars().all(|b| *c == b.to_string())) {
@@ -249,6 +253,20 @@ pub fn diff(text: &str, look: Look, most: Option<usize>) -> Vec<String> {
     out
 }
 
+/// One line of a diff the model wrote in its answer. It has no line numbers, because the model may have them wrong.
+fn written_diff(line: &str, look: Look, out: &mut Vec<String>) {
+    let code = match line.as_bytes().first() {
+        _ if line.starts_with("+++ ") || line.starts_with("--- ") => "1",
+        Some(b'+') => ADDED.0,
+        Some(b'-') => REMOVED.0,
+        Some(b'@') => "2",
+        _ => "",
+    };
+    let text = line.replace('\t', "→   ");
+    let fill = if [ADDED.0, REMOVED.0].contains(&code) { look.width.saturating_sub(3 + text.width()) } else { 0 };
+    out.push(format!("  {}", look.paint(code, &format!("{text}{}", " ".repeat(fill)))));
+}
+
 /// The characters that differ between two lines: where they start, and where they end in each. `None` if most of it does.
 fn changed(a: &str, b: &str) -> Option<(usize, usize, usize)> {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
@@ -349,6 +367,13 @@ mod tests {
         let lines = diff(DIFF, COLOR, None);
         assert!(lines[2].contains("\x1b[48;5;88;38;5;231m1\x1b[0m"), "only the changed character stands out: {:?}", lines[2]);
         assert!(lines[2..4].iter().all(|l| visible(l) == 39), "the colour reaches the edge");
+    }
+
+    #[test]
+    fn colors_a_diff_inside_an_answer() {
+        let lines = draw("So:\n```diff\n--- a.nix\n+++ a.nix\n@@ -1 +1 @@\n x\n-old\n+new\n```\nOk?", COLOR);
+        assert!(lines.len() == 8 && lines[1] == "  \x1b[1m--- a.nix\x1b[0m" && lines[4] == "   x", "{lines:?}");
+        assert!(lines[5].contains("\x1b[48;5;52") && lines[6].contains("\x1b[48;5;22") && visible(&lines[5]) == 39);
     }
 
     #[test]
