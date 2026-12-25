@@ -13,6 +13,62 @@ pub fn label(text: &str, classes: &[&str]) -> gtk::Label {
     l
 }
 
+pub fn clear(b: &gtk::Box) {
+    while let Some(w) = b.first_child() {
+        b.remove(&w);
+    }
+}
+
+/// A page of its own that scrolls, and the box for what is on it.
+pub fn long_page() -> (gtk::ScrolledWindow, gtk::Box) {
+    let inside = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    inside.add_css_class("page");
+    let scroll = gtk::ScrolledWindow::builder().child(&inside).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).build();
+    (scroll, inside)
+}
+
+/// A part of a page with its name above it.
+pub fn section(page: &gtk::Box, name: &str) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    b.append(&label(name, &["section"]));
+    page.append(&b);
+    b
+}
+
+/// A button at the end of a line, which shows up when the mouse is there.
+pub fn small<B: IsA<gtk::Widget>>(b: &B) -> B {
+    b.add_css_class("flat");
+    b.add_css_class("small");
+    b.set_valign(gtk::Align::Center);
+    b.clone()
+}
+
+/// For what cannot be undone: it takes a second click.
+pub fn sure(b: &gtk::Button, question: &'static str, then: impl Fn() + 'static) {
+    let name = b.label().unwrap_or_default();
+    let calm = {
+        let b = b.downgrade();
+        move || if let Some(b) = b.upgrade() {
+            b.remove_css_class("destructive-action");
+            b.set_label(&name);
+        }
+    };
+    b.connect_clicked({
+        let calm = calm.clone();
+        move |b| {
+            if b.has_css_class("destructive-action") {
+                calm();
+                then();
+            } else {
+                b.add_css_class("destructive-action");
+                b.set_label(question);
+            }
+        }
+    });
+    // Coming back to the page later starts over.
+    b.connect_unmap(move |_| calm());
+}
+
 /// Text the user may want to copy.
 fn selectable(l: gtk::Label) -> gtk::Label {
     l.set_selectable(true);
@@ -36,9 +92,7 @@ fn markup(text: &str) -> gtk::Label {
 
 /// An answer, replacing what `into` shows now.
 pub fn answer(into: &gtk::Box, markdown: &str) {
-    while let Some(old) = into.first_child() {
-        into.remove(&old);
-    }
+    clear(into);
     for b in blocks(markdown) {
         match b {
             Block::Text(t) => into.append(&markup(&t)),

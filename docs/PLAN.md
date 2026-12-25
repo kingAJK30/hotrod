@@ -169,7 +169,7 @@ Decided 2026-12-25: v1 should not depend on the terminal. Hotrod gets a graphica
 
 1. **One chat with bookmarks. Built 2026-12-25.** See [ADR 18](adr/0018-one-chat-with-bookmarks.md).
 2. **The overlay. Built 2026-12-25**, tested in a sway without a screen and in a desktop without layer shell, to be tried by the user before going on. Chat, bookmarks, search, approvals with buttons, diffs, undo, stopping, and notifications. Its own look instead of GNOME's: monospace, one column with marks in the margin, no boxes, and one accent colour from the theme.
-3. **The rest:** a page with everything Hotrod did, settings, and help on the first start.
+3. **The rest. Built 2026-12-25**, tested in a sway without a screen. A page with everything Hotrod did, settings, and help that comes up until something was said. The settings page changes the settings file through the API, keeps the comments in it, and restarts the service. Settings that come from NixOS or Home Manager are only shown, because a file of one's own would replace all of them.
 4. **Installing:** a menu entry, the NixOS and Home Manager modules, and other distributions. Tested on sway, KDE and GNOME.
 
 The two weeks of daily use from M6 start after this.

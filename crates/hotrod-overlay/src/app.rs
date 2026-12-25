@@ -15,7 +15,10 @@ use hotrod_core::store::{self, Subject};
 use hotrod_core::task::{Choice, Event};
 
 use crate::bookmarks::Bookmarks;
+use crate::help::Help;
 use crate::link::Link;
+use crate::log::Log;
+use crate::settings::SettingsPage;
 use crate::show::label;
 use crate::turn::Turn;
 
@@ -27,6 +30,9 @@ const PAGE: usize = 30;
 /// A subject used within this time is shown when the overlay opens. Otherwise it opens as just the bar.
 const RECENT: Duration = Duration::from_secs(3600);
 
+/// The pages besides the chat, with their names and keys.
+const PAGES: [(&str, &str, &str); 4] = [("bookmarks", "Bookmarks", "Ctrl+B"), ("log", "Done", "Ctrl+L"), ("settings", "Settings", "Ctrl+,"), ("help", "Help", "F1")];
+
 pub struct App {
     pub link: Link,
     app: adw::Application,
@@ -35,6 +41,8 @@ pub struct App {
     layered: bool,
     panel: gtk::Box,
     drawer: gtk::Revealer,
+    /// Leads from one page to another.
+    tabs: gtk::Box,
     pages: gtk::Stack,
     scroll: gtk::ScrolledWindow,
     chat: gtk::Box,
@@ -44,6 +52,11 @@ pub struct App {
     chip_text: gtk::Label,
     stop: gtk::Button,
     bookmarks: Rc<Bookmarks>,
+    log: Rc<Log>,
+    settings: Rc<SettingsPage>,
+    help: Rc<Help>,
+    /// Whether the help came up by itself already.
+    welcomed: Cell<bool>,
     turns: RefCell<Vec<Rc<Turn>>>,
     /// Names of the subjects, for the dividers.
     pub subjects: RefCell<Vec<Subject>>,
@@ -88,12 +101,20 @@ impl App {
         chat.set_spacing(22);
         chat.add_css_class("chat");
         let scroll = gtk::ScrolledWindow::builder().child(&chat).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).build();
-        let bookmarks = Bookmarks::new();
+        let (bookmarks, log, settings, help) = (Bookmarks::new(), Log::new(), SettingsPage::new(), Help::new());
         let pages = gtk::Stack::builder().vhomogeneous(false).build();
         pages.add_named(&scroll, Some("chat"));
         pages.add_named(&bookmarks.widget, Some("bookmarks"));
+        pages.add_named(&log.scroll, Some("log"));
+        pages.add_named(&settings.widget, Some("settings"));
+        pages.add_named(&help.scroll, Some("help"));
+        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        tabs.add_css_class("tabs");
+        let inside = vertical();
+        inside.append(&tabs);
+        inside.append(&pages);
         // The bar grows into the chat instead of jumping.
-        let drawer = gtk::Revealer::builder().child(&pages).transition_duration(140).build();
+        let drawer = gtk::Revealer::builder().child(&inside).transition_duration(140).build();
         panel.append(&drawer);
 
         let chip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -119,17 +140,20 @@ impl App {
         let field = gtk::Overlay::builder().child(&field_scroll).hexpand(true).valign(gtk::Align::Center).build();
         field.add_overlay(&hint);
         let stop = gtk::Button::builder().icon_name("media-playback-stop-symbolic").css_classes(["flat", "circular"]).tooltip_text("Stop").valign(gtk::Align::End).visible(false).build();
-        let menu = gtk::Button::builder().icon_name("open-menu-symbolic").css_classes(["flat", "circular"]).tooltip_text("Bookmarks and search (Ctrl+B)").valign(gtk::Align::End).build();
+        let menu = gtk::Button::builder().icon_name("open-menu-symbolic").css_classes(["flat", "circular"]).tooltip_text("Bookmarks, everything done, settings and help (Ctrl+B)").valign(gtk::Align::End).build();
         [field.upcast_ref::<gtk::Widget>(), stop.upcast_ref(), menu.upcast_ref()].into_iter().for_each(|w| bar.append(w));
         bar.prepend(&label(">", &["marker"]));
         panel.append(&bar);
         window.set_child(Some(&panel));
 
         let this = Rc::new(Self {
-            link, app: app.clone(), window, layered, panel, drawer, pages, scroll, chat, input, hint, chip, chip_text, stop, bookmarks, turns: RefCell::default(), subjects: RefCell::default(),
+            link, app: app.clone(), window, layered, panel, drawer, tabs, pages, scroll, chat, input, hint, chip, chip_text, stop, bookmarks, log, settings, help, welcomed: Cell::new(false), turns: RefCell::default(), subjects: RefCell::default(),
             running: RefCell::default(), next: RefCell::default(), follow: Cell::new(true), size: Cell::default(), loading: Cell::new(false), made_room: Cell::new(false),
         });
         this.bookmarks.connect(&this);
+        this.log.connect(&this);
+        this.settings.connect(&this);
+        this.help.connect(&this);
         this.connect(&menu, &chip_close);
         this.update_hint();
         this.refresh();
@@ -144,7 +168,15 @@ impl App {
                 move |$($arg),*| { if let Some($this) = weak.upgrade() { $body } }
             }};
         }
-        menu.connect_clicked(app!(|this, _| this.toggle_bookmarks()));
+        menu.connect_clicked(app!(|this, _| this.toggle_page("bookmarks")));
+        for (page, name, key) in PAGES {
+            let b = gtk::Button::builder().label(name).name(page).tooltip_text(key).css_classes(["word"]).build();
+            b.connect_clicked(app!(|this, _| this.open_page(page)));
+            self.tabs.append(&b);
+        }
+        let back = gtk::Button::builder().label("Back").tooltip_text("Esc").css_classes(["word"]).hexpand(true).halign(gtk::Align::End).build();
+        back.connect_clicked(app!(|this, _| this.show_chat()));
+        self.tabs.append(&back);
         chip_close.connect_clicked(app!(|this, _| this.go_on_with(None)));
         self.stop.connect_clicked(app!(|this, _| this.stop_tasks()));
         self.input.buffer().connect_changed(app!(|this, _| {
@@ -228,14 +260,13 @@ impl App {
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
         let typing = self.input.has_focus();
         match key {
-            gdk::Key::Escape if self.on_bookmarks() => self.show_chat(),
+            gdk::Key::Escape if self.page() != "chat" => self.show_chat(),
             gdk::Key::Escape => self.hide(),
-            gdk::Key::b if ctrl => self.toggle_bookmarks(),
-            gdk::Key::f if ctrl => {
-                if !self.on_bookmarks() {
-                    self.toggle_bookmarks();
-                }
-            }
+            gdk::Key::b if ctrl => self.toggle_page("bookmarks"),
+            gdk::Key::l if ctrl => self.toggle_page("log"),
+            gdk::Key::comma if ctrl => self.toggle_page("settings"),
+            gdk::Key::F1 => self.toggle_page("help"),
+            gdk::Key::f if ctrl => self.open_page("bookmarks"),
             gdk::Key::Return | gdk::Key::KP_Enter if typing && !state.contains(gdk::ModifierType::SHIFT_MASK) => self.enter(),
             // Straight to the buttons, past everything else in the chat. Pressing one is still a step of its own.
             gdk::Key::Tab if typing && self.typed().is_empty() && self.turns.borrow().iter().any(|t| t.open_question().is_some()) => {
@@ -248,13 +279,16 @@ impl App {
             _ if !ctrl && !typing && key.to_unicode().is_some_and(|k| self.press(k)) => {}
             gdk::Key::Up if typing && self.typed().is_empty() && !self.drawer.reveals_child() => self.show_chat(),
             gdk::Key::Page_Up | gdk::Key::Page_Down if typing => {
-                self.show_chat();
-                let a = self.scroll.vadjustment();
+                let scroll = if self.page() == "help" { &self.help.scroll } else { &self.scroll };
+                if self.page() != "help" {
+                    self.show_chat();
+                }
+                let a = scroll.vadjustment();
                 let step = a.page_size() * 0.8;
                 a.set_value(a.value() + if key == gdk::Key::Page_Up { -step } else { step });
             }
             // Typing always lands in the bar, wherever the last click was.
-            _ if !typing && !self.on_bookmarks() && !ctrl && key.to_unicode().is_some_and(|c| !c.is_control() && c != ' ') => {
+            _ if !typing && ["chat", "help"].contains(&self.page().as_str()) && !ctrl && key.to_unicode().is_some_and(|c| !c.is_control() && c != ' ') => {
                 self.input.grab_focus();
                 c.forward(&self.input);
             }
@@ -280,6 +314,9 @@ impl App {
         if self.scroll.max_content_height() != most {
             self.scroll.set_max_content_height(most);
             self.bookmarks.set_height(most);
+            self.settings.set_height(most);
+            self.log.scroll.set_max_content_height(most);
+            self.help.scroll.set_max_content_height(most);
         }
     }
 
@@ -332,13 +369,21 @@ impl App {
         !self.running.borrow().is_empty() || (now - used < RECENT.as_secs() as i64 && !self.turns.borrow().is_empty())
     }
 
-    fn on_bookmarks(&self) -> bool {
-        self.drawer.reveals_child() && self.pages.visible_child_name().as_deref() == Some("bookmarks")
+    /// The page that is open. Just the bar counts as the chat.
+    fn page(&self) -> String {
+        self.pages.visible_child_name().filter(|_| self.drawer.reveals_child()).map_or("chat".into(), Into::into)
     }
 
     fn show_page(&self, name: &str) {
         self.pages.set_visible_child_name(name);
-        self.input.parent().and_then(|p| p.ancestor(gtk::Box::static_type())).inspect(|bar| bar.set_visible(name == "chat"));
+        // The help is there to be tried out.
+        self.input.parent().and_then(|p| p.ancestor(gtk::Box::static_type())).inspect(|bar| bar.set_visible(["chat", "help"].contains(&name)));
+        self.tabs.set_visible(name != "chat");
+        let mut tab = self.tabs.first_child();
+        while let Some(t) = tab {
+            if t.widget_name() == name { t.add_css_class("current") } else { t.remove_css_class("current") }
+            tab = t.next_sibling();
+        }
         self.chip.set_visible(name == "chat" && self.next.borrow().is_some());
     }
 
@@ -348,13 +393,41 @@ impl App {
         self.input.grab_focus();
     }
 
-    fn toggle_bookmarks(self: &Rc<Self>) {
-        if self.on_bookmarks() {
-            return self.show_chat();
-        }
-        self.show_page("bookmarks");
+    fn toggle_page(self: &Rc<Self>, name: &str) {
+        if self.page() == name { self.show_chat() } else { self.open_page(name) }
+    }
+
+    fn open_page(self: &Rc<Self>, name: &str) {
+        self.show_page(name);
         self.drawer.set_reveal_child(true);
-        self.bookmarks.open(self);
+        // Otherwise the first tab would have it, and Enter would go to that page.
+        self.focus_tab(name);
+        match name {
+            "bookmarks" => self.bookmarks.open(),
+            "log" => self.log.open(),
+            "settings" => self.settings.open(),
+            _ => {
+                self.help.open();
+                self.input.grab_focus();
+            }
+        }
+    }
+
+    pub fn focus_tab(&self, name: &str) {
+        let mut tab = self.tabs.first_child();
+        while let Some(t) = tab {
+            if t.widget_name() == name {
+                t.grab_focus();
+                return;
+            }
+            tab = t.next_sibling();
+        }
+    }
+
+    /// Put text into the bar, for the user to change or send.
+    pub fn write(&self, text: &str) {
+        self.input.buffer().set_text(text);
+        self.input.grab_focus();
     }
 
     fn typed(&self) -> String {
@@ -455,6 +528,9 @@ impl App {
         let this = self.clone();
         glib::spawn_future_local(async move {
             let done = this.link.ask(async move |c| Ok(c.send(Method::POST, "undo", Some(&UndoRequest { action: Some(action) })).await?.json::<Undone>().await?)).await;
+            if done.is_ok() {
+                this.turns.borrow().iter().for_each(|t| t.undone(action));
+            }
             then(done.map(drop).map_err(|e| format!("{e:#}")));
         });
     }
@@ -574,8 +650,13 @@ impl App {
                     }
                     turns.iter().filter(|t| !this.has(t.task)).for_each(|t| this.add(t));
                     this.name_subjects();
-                    if first && this.window.is_visible() && this.input.buffer().char_count() == 0 && !this.on_bookmarks() {
-                        this.drawer.set_reveal_child(this.is_recent());
+                    if first && this.window.is_visible() && this.input.buffer().char_count() == 0 && this.page() == "chat" {
+                        // Someone who never said anything may not know what to say.
+                        if turns.is_empty() && !this.welcomed.replace(true) {
+                            this.open_page("help");
+                        } else {
+                            this.drawer.set_reveal_child(this.is_recent());
+                        }
                     }
                 }
                 Err(e) if this.window.is_visible() => this.say(&format!("{e:#}")),

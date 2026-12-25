@@ -11,7 +11,7 @@ use hotrod_core::guard::printable;
 use hotrod_core::store::{Subject, Turn};
 
 use crate::app::App;
-use crate::show::label;
+use crate::show::{label, sure};
 
 pub struct Bookmarks {
     pub widget: gtk::Box,
@@ -64,7 +64,7 @@ impl Bookmarks {
         }
     }
 
-    pub fn open(self: &Rc<Self>, _: &Rc<App>) {
+    pub fn open(self: &Rc<Self>) {
         self.search.set_text("");
         self.search.grab_focus();
         self.fill();
@@ -149,18 +149,7 @@ impl Bookmarks {
         let this = Rc::downgrade(self);
         remove.connect_clicked(move |_| if let Some(this) = this.upgrade() { this.change(Method::POST, format!("subjects/{id}/join"), None) });
         let this = Rc::downgrade(self);
-        delete.connect_clicked(move |b| {
-            // It cannot be undone, so it takes a second click.
-            if b.has_css_class("destructive-action") {
-                if let Some(this) = this.upgrade() {
-                    this.change(Method::DELETE, format!("subjects/{id}"), None);
-                }
-            } else {
-                b.remove_css_class("flat");
-                b.add_css_class("destructive-action");
-                b.set_label("Really delete?");
-            }
-        });
+        sure(&delete, "Really delete?", move || if let Some(this) = this.upgrade() { this.change(Method::DELETE, format!("subjects/{id}"), None) });
         all.upcast()
     }
 

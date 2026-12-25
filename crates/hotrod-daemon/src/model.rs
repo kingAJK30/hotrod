@@ -46,15 +46,19 @@ impl Server {
         Ok(r)
     }
 
-    /// Whether the server is up and has the model.
-    pub async fn check(&self) -> Result<()> {
+    /// The names of the models the server has.
+    pub async fn models(&self) -> Result<Vec<String>> {
         let (path, list, key) = match self.config.api {
             ApiKind::Ollama => ("/api/tags", "models", "name"),
             ApiKind::OpenAi => ("/v1/models", "data", "id"),
         };
         let models: Value = self.send(self.http.get(self.url(path)).timeout(Duration::from_secs(5))).await?.json().await?;
-        let names: Vec<&str> = models[list].as_array().into_iter().flatten().filter_map(|m| m[key].as_str()).collect();
-        if !names.contains(&self.config.name.as_str()) {
+        Ok(models[list].as_array().into_iter().flatten().filter_map(|m| m[key].as_str()).map(str::to_owned).collect())
+    }
+
+    /// Whether the server is up and has the model.
+    pub async fn check(&self) -> Result<()> {
+        if !self.models().await?.contains(&self.config.name) {
             bail!("the model server does not have {}", self.config.name);
         }
         Ok(())

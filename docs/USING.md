@@ -19,7 +19,12 @@ On GNOME, which does not let programs lie over others, it is a small window inst
 | Esc | hide it. What it is doing goes on, and a notification comes when it is done or needs an answer |
 | Tab | to the buttons of an open question, where y, s, a and n press them. You can also just type your answer |
 | Ctrl+B | bookmarks and search |
+| Ctrl+L | everything Hotrod did, with your answers. Undo it or look at the details there |
+| Ctrl+, | settings, and what Hotrod keeps: what you always allow, what it remembers, and which apps you used |
+| F1 | help. It also comes up by itself until you have said something |
 | Page Up, or Up in the empty bar | read what was said before |
+
+The settings page changes `~/.config/hotrod/config.toml`, and Hotrod restarts to use it. If your settings come from NixOS or Home Manager, the page only shows them.
 
 It hides itself when it opens something for you, and when the system asks for your password.
 

@@ -15,7 +15,7 @@ use hotrod_core::store;
 use hotrod_core::task::{Choice, Event, Question, Stop};
 
 use crate::app::App;
-use crate::show::{answer, label, preview};
+use crate::show::{answer, label, preview, small};
 
 pub struct Turn {
     pub task: i64,
@@ -58,6 +58,16 @@ fn vertical(space: i32) -> gtk::Box {
 }
 fn horizontal(space: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, space)
+}
+
+/// The sign for how an action ended. Text, because icons depend on the theme.
+pub fn mark(status: &str) -> &'static str {
+    match status {
+        "done" => "✓",
+        "undone" => "↶",
+        "waiting" | "running" => "·",
+        _ => "✗",
+    }
 }
 
 /// Three characters that swell one after the other.
@@ -136,12 +146,7 @@ impl Turn {
         let this = Self::new(app, t.task, t.subject, &t.prompt);
         for a in &t.actions {
             this.add_action(a.id, &a.summary, None);
-            let state = match a.status.as_str() {
-                "done" => "✓",
-                "undone" => "↶",
-                _ => "✗",
-            };
-            this.finish_action(a.id, state, a.can_undo);
+            this.finish_action(a.id, mark(&a.status), a.can_undo);
         }
         if let Some(text) = t.answer.as_deref().filter(|a| !a.is_empty()) {
             answer(&this.passage(), text);
@@ -206,7 +211,7 @@ impl Turn {
                 self.wait("Running");
             }
             Event::ActionFinished { action, ok, result, can_undo } => {
-                self.finish_action(action, if ok { "✓" } else { "✗" }, can_undo);
+                self.finish_action(action, mark(if ok { "done" } else { "failed" }), can_undo);
                 if !ok {
                     self.body.append(&label(&printable(&result), &["dim-label", "aside"]));
                 }
@@ -268,22 +273,14 @@ impl Turn {
         row.add_css_class("done");
         let line = horizontal(8);
         line.add_css_class("step");
-        // Text, because icons depend on the theme.
-        let mark = label("·", &["dim-label", "mark"]);
+        let mark = label(mark("running"), &["dim-label", "mark"]);
         mark.set_wrap(false);
         mark.set_valign(gtk::Align::Start);
         let text = label(&printable(&short(summary)), &["dim-label"]);
         text.set_hexpand(true);
-        let button = |b: &gtk::Button| {
-            b.add_css_class("flat");
-            b.add_css_class("small");
-            b.set_valign(gtk::Align::Center);
-        };
-        let undo = gtk::Button::with_label("Undo");
-        button(&undo);
+        let undo = small(&gtk::Button::with_label("Undo"));
         undo.set_visible(false);
-        let details = gtk::ToggleButton::with_label("Details");
-        button(details.upcast_ref());
+        let details = small(&gtk::ToggleButton::with_label("Details"));
         details.set_visible(false);
         for w in [mark.upcast_ref::<gtk::Widget>(), text.upcast_ref(), undo.upcast_ref(), details.upcast_ref()] {
             line.append(w);
@@ -300,10 +297,8 @@ impl Turn {
                 b.set_sensitive(false);
                 let b = b.clone();
                 app.undo(id, move |done| match done {
-                    Ok(()) => {
-                        b.set_visible(false);
-                        t.set_mark(id, "↶");
-                    }
+                    // The app has marked it.
+                    Ok(()) => {}
                     Err(e) => {
                         b.set_sensitive(true);
                         t.fail(&e);
@@ -332,6 +327,14 @@ impl Turn {
             });
         });
         self.actions.borrow_mut().insert(id, Action { mark, undo, details, row });
+    }
+
+    /// It was undone, here or from the log.
+    pub fn undone(&self, id: i64) {
+        self.set_mark(id, mark("undone"));
+        if let Some(a) = self.actions.borrow().get(&id) {
+            a.undo.set_visible(false);
+        }
     }
 
     fn set_mark(&self, id: i64, mark: &str) {

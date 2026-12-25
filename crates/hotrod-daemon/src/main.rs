@@ -1,5 +1,6 @@
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,11 +14,11 @@ use hotrod_core::files::Files;
 use hotrod_core::hidden::Hidden;
 use hotrod_core::store::Store;
 use hotrod_daemon::api::{Service, router};
-use hotrod_daemon::config::Config;
 use hotrod_daemon::index::Index;
 use hotrod_daemon::meaning::Meaning;
 use hotrod_daemon::model::{Embedder, Server};
 use hotrod_daemon::sandbox::Sandbox;
+use hotrod_daemon::settings::SettingsFile;
 use hotrod_daemon::system::Desktop;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
@@ -61,11 +62,12 @@ async fn main() -> Result<()> {
     if rustix::process::geteuid().is_root() {
         bail!("Hotrod must not run as root");
     }
+    // Known now, since an update may replace it while it runs.
+    let program = std::env::current_exe()?;
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).canonicalize()?;
     let (config_dir, data) = (folder("XDG_CONFIG_HOME", &home, ".config"), folder("XDG_DATA_HOME", &home, ".local/share"));
-    // The system's settings count only for someone without their own.
-    let own = config_dir.join("config.toml");
-    let config = Config::load(if own.exists() { &own } else { Path::new("/etc/hotrod/config.toml") })?;
+    let settings = SettingsFile::new(home.clone(), config_dir.join("config.toml"), "/etc/hotrod/config.toml".into());
+    let config = settings.load()?;
     private_dir(&data)?;
     let hidden = Arc::new(Hidden::new(&home, [data.clone(), config_dir].into_iter().chain(config.hidden.clone())));
 
@@ -95,7 +97,7 @@ async fn main() -> Result<()> {
     };
     let index = Arc::new(Index::new(home.clone(), hidden.clone(), shell.clone(), Some(&data.join("index.db")), config.files.contents, meaning.clone())?);
     let recorder_home = home.clone();
-    let service = Arc::new(Service::new(
+    let mut service = Service::new(
         Agent {
             model: server.clone(),
             shell,
@@ -111,7 +113,9 @@ async fn main() -> Result<()> {
         config.model.name,
         sandbox_problem,
         meaning,
-    ));
+    );
+    service.settings = Some(settings);
+    let service = Arc::new(service);
 
     let (cleaner, scratch) = (service.clone(), data.join("commands"));
     tokio::spawn(async move {
@@ -173,13 +177,19 @@ async fn main() -> Result<()> {
     eprintln!("Hotrod is listening on {}", socket.display());
 
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
+    let mut again = false;
     tokio::select! {
         r = axum::serve(listener, router(service.clone())) => r?,
         _ = term.recv() => {}
         _ = int.recv() => {}
+        _ = service.restart.notified() => again = true,
     }
     service.cancel_all();
     tokio::time::sleep(Duration::from_millis(200)).await;
     let _ = fs::remove_file(&socket);
+    if again {
+        // In the same process, so that it works with and without systemd.
+        return Err(std::process::Command::new(program).exec()).context("cannot start again");
+    }
     Ok(())
 }

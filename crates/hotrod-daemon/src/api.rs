@@ -12,12 +12,13 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::Stream;
 use hotrod_core::agent::Agent;
-use hotrod_core::api::{Answer, History, NewFact, NewSubject, NewTask, NewTitle, Problem, Recording, Started, Status, UndoRequest, Undone};
+use hotrod_core::api::{Answer, History, NewFact, NewSettings, NewSubject, NewTask, NewTitle, Problem, Recording, Settings, Started, Status, UndoRequest, Undone};
 use hotrod_core::store::{Belongs, LoggedAction, Memory, Rule, Setup, Subject, Turn};
 use hotrod_core::task::{Said, Task};
 
 use crate::meaning::Meaning;
 use crate::model::Server;
+use crate::settings::SettingsFile;
 
 pub struct Service {
     pub agent: Agent,
@@ -25,6 +26,9 @@ pub struct Service {
     pub model_name: String,
     pub sandbox_problem: Option<String>,
     pub meaning: Option<Arc<dyn Meaning>>,
+    pub settings: Option<SettingsFile>,
+    /// Rung when the service should start again, to work with new settings.
+    pub restart: tokio::sync::Notify,
     tasks: Mutex<BTreeMap<i64, Arc<Task>>>,
 }
 
@@ -53,7 +57,7 @@ fn missing(what: &str) -> Error {
 
 impl Service {
     pub fn new(agent: Agent, server: Option<Arc<Server>>, model_name: String, sandbox_problem: Option<String>, meaning: Option<Arc<dyn Meaning>>) -> Self {
-        Self { agent, server, model_name, sandbox_problem, meaning, tasks: Mutex::default() }
+        Self { agent, server, model_name, sandbox_problem, meaning, settings: None, restart: Default::default(), tasks: Mutex::default() }
     }
 
     fn task(&self, id: i64) -> Result<Arc<Task>, Error> {
@@ -87,6 +91,7 @@ pub fn router(service: Arc<Service>) -> Router {
         .route("/v1/setups/{id}", delete(remove_setup))
         .route("/v1/rules", get(rules))
         .route("/v1/rules/{id}", delete(remove_rule))
+        .route("/v1/settings", get(settings).put(change_settings))
         .with_state(service)
 }
 
@@ -235,8 +240,8 @@ async fn delete_subject(State(s): S, Path(id): Path<i64>) -> Result<StatusCode, 
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn actions(State(s): S) -> Result<Json<Vec<LoggedAction>>, Error> {
-    Ok(Json(s.agent.store.actions(100)?))
+async fn actions(State(s): S, Query(p): Query<Page>) -> Result<Json<Vec<LoggedAction>>, Error> {
+    Ok(Json(s.agent.store.actions(p.before, p.limit.unwrap_or(100).clamp(1, 200))?))
 }
 
 async fn output(State(s): S, Path(id): Path<i64>) -> Result<String, Error> {
@@ -297,4 +302,24 @@ async fn rules(State(s): S) -> Result<Json<Vec<Rule>>, Error> {
 
 async fn remove_rule(State(s): S, Path(id): Path<i64>) -> Result<StatusCode, Error> {
     if s.agent.store.remove_rule(id)? { Ok(StatusCode::NO_CONTENT) } else { Err(missing("rule")) }
+}
+
+async fn settings(State(s): S) -> Result<Json<Settings>, Error> {
+    let file = s.settings.as_ref().ok_or_else(|| missing("settings file"))?;
+    let models = match &s.server {
+        Some(m) => m.models().await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    Ok(Json(file.show(models)?))
+}
+
+async fn change_settings(State(s): S, Json(new): Json<NewSettings>) -> Result<StatusCode, Error> {
+    let file = s.settings.as_ref().ok_or_else(|| missing("settings file"))?;
+    // Starting again would end it.
+    if s.tasks.lock().unwrap().values().any(|t| !t.finished()) {
+        return Err(Error(StatusCode::CONFLICT, "Hotrod is still working on something. Change this when it is done, or stop it first".into()));
+    }
+    file.change(&new).map_err(|e| Error(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    s.restart.notify_one();
+    Ok(StatusCode::NO_CONTENT)
 }

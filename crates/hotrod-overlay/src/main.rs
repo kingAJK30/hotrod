@@ -2,7 +2,10 @@
 
 mod app;
 mod bookmarks;
+mod help;
 mod link;
+mod log;
+mod settings;
 mod show;
 mod text;
 mod turn;

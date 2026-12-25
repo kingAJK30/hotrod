@@ -380,8 +380,9 @@ impl Store {
         Ok(())
     }
 
-    pub fn actions(&self, limit: usize) -> Result<Vec<LoggedAction>> {
-        logged(&self.db(), "ORDER BY id DESC LIMIT ?1", limit as i64)
+    /// The log before an action, or its latest part. Oldest first.
+    pub fn actions(&self, before: Option<i64>, limit: usize) -> Result<Vec<LoggedAction>> {
+        logged(&self.db(), &format!("WHERE id < ?1 ORDER BY id DESC LIMIT {limit}"), before.unwrap_or(i64::MAX))
     }
 
     pub fn output(&self, action: i64) -> Result<Option<String>> {
@@ -575,9 +576,9 @@ mod tests {
         s.finish_task(task, "Done", "done").unwrap();
         assert!(!s.output(a).unwrap().unwrap().contains("hunter2"));
         assert!(!s.history(conversation, i64::MAX, 5).unwrap()[0].0.contains("hunter2"));
-        assert_eq!(s.actions(10).unwrap()[0].approvals, [("yes".to_owned(), "once".to_owned())]);
+        assert_eq!(s.actions(None, 10).unwrap()[0].approvals, [("yes".to_owned(), "once".to_owned())]);
         s.clear_log().unwrap();
-        assert!(s.actions(10).unwrap().is_empty());
+        assert!(s.actions(None, 10).unwrap().is_empty());
         assert_eq!(s.chat(None, 10).unwrap().len(), 1, "the chat is not the log");
     }
 
@@ -637,7 +638,7 @@ speakers', 'a', 'done'), (2, 'bees', 'b', 'done'), (1, 'louder', 'c', 'done');")
         let act = s.add_action(three, "Open it", "", Risk::Reversible, "done").unwrap();
         assert_eq!(s.chat(Some(three + 1), 1).unwrap()[0].actions[0].id, act);
         s.delete_chat(Some(c)).unwrap();
-        assert!(s.actions(9).unwrap().is_empty() && s.subject_title(c).unwrap().is_none());
+        assert!(s.actions(None, 9).unwrap().is_empty() && s.subject_title(c).unwrap().is_none());
         assert_eq!(s.chat(None, 9).unwrap().len(), 2);
         s.delete_chat(None).unwrap();
         assert!(s.chat(None, 9).unwrap().is_empty() && s.subjects().unwrap().is_empty());
@@ -680,6 +681,6 @@ speakers', 'a', 'done'), (2, 'bees', 'b', 'done'), (1, 'louder', 'c', 'done');")
         s.db().execute("UPDATE actions SET created = created - 31 * 86400", []).unwrap();
         assert_eq!(s.forget_old().unwrap(), [a]);
         assert!(s.undoable(None).unwrap().is_none());
-        assert_eq!(s.actions(10).unwrap().len(), 1);
+        assert_eq!(s.actions(None, 10).unwrap().len(), 1);
     }
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use hotrod_core::agent::{Agent, Limits};
-use hotrod_core::api::{Answer, NewSubject, NewTask, NewTitle, Started, UndoRequest};
+use hotrod_core::api::{Answer, NewSettings, NewSubject, NewTask, NewTitle, Settings, Started, UndoRequest};
 use hotrod_core::files::Files;
 use hotrod_core::hidden::Hidden;
 use hotrod_core::model::{Model, Reply, Request, Role, Sink, ToolCall};
@@ -19,6 +19,7 @@ use hotrod_core::system::{AudioChange, AudioDevice, Place, Probe, PushPlan, Serv
 use hotrod_core::task::{Choice, Event, Question, Stop};
 use hotrod_daemon::api::{Service, router};
 use hotrod_daemon::sandbox::Sandbox;
+use hotrod_daemon::settings::SettingsFile;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
 
@@ -205,7 +206,9 @@ async fn hotrod_with(limits: Limits) -> Hotrod {
     };
     let socket = tmp.path().join("api.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    let service = Arc::new(Service::new(agent, None, "scripted".into(), None, None));
+    let mut service = Service::new(agent, None, "scripted".into(), None, None);
+    service.settings = Some(SettingsFile::new(home.clone(), home.join(".config/hotrod/config.toml"), tmp.path().join("system.toml")));
+    let service = Arc::new(service);
     tokio::spawn(async move { axum::serve(listener, router(service)).await });
     let http = reqwest::Client::builder().unix_socket(socket).build().unwrap();
     Hotrod { system, _tmp: tmp, home, http, model }
@@ -1011,4 +1014,34 @@ async fn a_closed_password_prompt_counts_as_a_no() {
     t.finish().await;
     assert!(h.model.results.lock().unwrap()[0].contains("password was not given") && h.last_result().contains("already said no"));
     assert!(h.system.done.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_change_only_while_nothing_is_running() {
+    let h = hotrod().await;
+    let put = |hidden: &str| {
+        let new = NewSettings { hidden: Some(vec![hidden.into()]), ..Default::default() };
+        let r = h.http.put("http://hotrod/v1/settings").json(&new).send();
+        async { r.await.unwrap().status().as_u16() }
+    };
+    h.script([edit()]);
+    let mut t = h.start("x").await;
+    let q = t.question().await;
+    assert_eq!(put("notes").await, 409);
+    h.press(&t, &q, Choice::No).await;
+    t.finish().await;
+    assert_eq!((put("nothing here").await, put("notes").await), (400, 204));
+    assert_eq!(h.get::<Settings>("settings").await.hidden, ["notes"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_can_be_read_in_parts() {
+    let h = hotrod().await;
+    let write = |n: u32| call("write_file", json!({ "path": format!("notes/{n}.md"), "content": "x" }));
+    h.script([write(1), write(2), write(3)]);
+    h.start("x").await.finish().await;
+    let late: Vec<LoggedAction> = h.get("actions?limit=2").await;
+    let early: Vec<LoggedAction> = h.get(&format!("actions?limit=2&before={}", late[0].id)).await;
+    let names: Vec<&str> = early.iter().chain(&late).map(|a| a.summary.as_str()).collect();
+    assert_eq!(names, ["Write ~/notes/1.md", "Write ~/notes/2.md", "Write ~/notes/3.md"]);
 }

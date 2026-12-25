@@ -12,13 +12,14 @@
 //! | `GET /v1/subjects`, `POST /v1/subjects` | the chat's bookmarks; [`NewSubject`] starts one at a message, 409 if one starts there |
 //! | `PUT /v1/subjects/{id}`, `DELETE /v1/subjects/{id}` | [`NewTitle`]; deleting also deletes what was said |
 //! | `POST /v1/subjects/{id}/join` | remove only the bookmark, joining it with the subject before it |
-//! | `GET /v1/actions`, `DELETE /v1/actions` | the action log |
+//! | `GET /v1/actions?before=&limit=`, `DELETE /v1/actions` | the action log, oldest first |
 //! | `GET /v1/actions/{id}` | one action's details and full output, as text |
 //! | `POST /v1/undo` | [`UndoRequest`] to [`Undone`] |
 //! | `GET /v1/memory`, `PUT /v1/memory/{id}`, `DELETE /v1/memory/{id}` | what Hotrod remembers; [`NewFact`] to change one |
 //! | `GET /v1/activity`, `PUT /v1/activity`, `DELETE /v1/activity` | [`History`] of apps and projects; [`Recording`] to pause it |
 //! | `GET /v1/setups`, `DELETE /v1/setups/{id}` | how projects are opened |
 //! | `GET /v1/rules`, `DELETE /v1/rules/{id}` | standing rules |
+//! | `GET /v1/settings`, `PUT /v1/settings` | [`Settings`]; [`NewSettings`] to change some, which restarts the service. 409 while a task is running |
 
 use std::path::PathBuf;
 
@@ -108,6 +109,34 @@ pub struct UndoRequest {
 pub struct Undone {
     pub action: i64,
     pub summary: String,
+}
+
+/// What clients can change of the settings file. The rest is only in the file.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Settings {
+    pub model: String,
+    /// The ones on the model server. Empty if it cannot be reached.
+    pub models: Vec<String>,
+    /// Whether the text in documents is indexed.
+    pub contents: bool,
+    /// Whether Hotrod may search its list of websites.
+    pub search: bool,
+    /// More places Hotrod may not see, relative to the home folder or absolute.
+    pub hidden: Vec<String>,
+    /// Where they are kept.
+    pub file: String,
+    /// Why they cannot be changed here, if so.
+    pub fixed: Option<String>,
+}
+
+/// What is left out stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NewSettings {
+    pub model: Option<String>,
+    pub contents: Option<bool>,
+    pub search: Option<bool>,
+    pub hidden: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

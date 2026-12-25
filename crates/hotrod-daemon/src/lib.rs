@@ -9,6 +9,7 @@ pub mod meaning;
 pub mod model;
 pub mod sandbox;
 pub mod seccomp;
+pub mod settings;
 pub mod sites;
 pub mod system;
 pub mod tools;

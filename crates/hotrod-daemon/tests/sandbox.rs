@@ -53,7 +53,13 @@ impl Home {
     }
 
     async fn assert_blocked(&self, args: &[&str]) {
-        let outside = Command::new(self.path.join("escape")).args(args).output().unwrap();
+        // Another test may be starting a program just now, which holds the fresh copy open for a moment.
+        let outside = loop {
+            match Command::new(self.path.join("escape")).args(args).output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(Duration::from_millis(20)),
+                r => break r.unwrap(),
+            }
+        };
         assert_eq!(String::from_utf8_lossy(&outside.stdout), "reached\n", "must work outside the sandbox: {args:?}");
         let out = self.run(&format!("./escape {}", args.join(" "))).await;
         assert!(out.text.starts_with("blocked"), "{args:?} inside the sandbox: {out:?}");

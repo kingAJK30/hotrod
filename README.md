@@ -24,7 +24,7 @@ To try it without installing, with [Ollama](https://ollama.com) running and `gem
 
 ## Settings
 
-All optional, in `~/.config/hotrod/config.toml`. Restart Hotrod after a change: `systemctl --user restart hotrod`.
+All optional, in `~/.config/hotrod/config.toml`. The overlay's settings page (Ctrl+,) changes the most common ones. If you edit the file yourself, restart Hotrod after it: `systemctl --user restart hotrod`.
 
     hidden = ["Documents/private"]   # more places Hotrod may never see
 
