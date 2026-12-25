@@ -2,7 +2,7 @@
 
 A local-first AI agent for Linux desktops. You ask in plain language and it does the work, asking first when an action is risky. The model runs on your own computer.
 
-**Early days.** Hotrod can find and change files, close programs, run sandboxed commands, look at memory, services, logs and sound, look things up on a list of good websites and in the manuals on your computer, remember facts, and act as root with your password. It cannot yet open apps or see windows. See [the plan](docs/PLAN.md).
+**Early days.** Hotrod can find and change files, close programs, run sandboxed commands, look at memory, services, logs and sound, look things up on a list of good websites and in the manuals on your computer, remember facts, and run a project's tests and builds, make git commits, and act as root with your password. It cannot yet open apps or see windows. See [the plan](docs/PLAN.md).
 
 ## Try it
 
@@ -40,6 +40,9 @@ If the model server is on another computer, your requests and any files Hotrod r
 ## Safety
 
 - Commands run in a sandbox that can only read one folder. Anything more is shown to you first, and the sandbox enforces it.
+- Commands that may change files work on a temporary copy-on-write layer. Build output is kept, and every change to your own files is shown as a diff first, whether a formatter, a script or `sed -i` made it.
+- Saying "always" to a project's command lets it run its own commands without asking. That includes evaluating its Nix development shell, which is not sandboxed. Commands that use the network still ask.
+- Commits are shown before they are made, and `hotrod undo` takes them back until they are pushed. Pushing always asks, and never forces.
 - Keys, password stores, browser profiles and files such as `.env` are hidden from it.
 - Code and config changes show the exact diff and wait for your yes. An unclear reply is never a yes. "Yes for this conversation" or "always" covers the whole project folder; `hotrod rules` lists and removes what you allowed.
 - It does not ask about what you just ordered by name ("close librewolf"), or about files it made itself in this conversation.

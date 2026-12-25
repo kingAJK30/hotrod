@@ -15,7 +15,7 @@ use hotrod_core::hidden::Hidden;
 use hotrod_core::model::{Model, Reply, Request, Role, Sink, ToolCall};
 use hotrod_core::command::Output;
 use hotrod_core::store::{LoggedAction, Memory, Rule, Store};
-use hotrod_core::system::{AudioChange, AudioDevice, Probe, ServiceVerb, System};
+use hotrod_core::system::{AudioChange, AudioDevice, Probe, PushPlan, ServiceVerb, System};
 use hotrod_core::task::{Event, Question, Stop};
 use hotrod_daemon::api::{Service, router};
 use hotrod_daemon::sandbox::Sandbox;
@@ -95,6 +95,13 @@ impl System for Pretend {
         self.done.lock().unwrap().push(format!("root {command}"));
         Ok(Output { text: "ok".into(), code: Some(0), timed_out: false })
     }
+    async fn push_plan(&self, _: &Path) -> anyhow::Result<PushPlan> {
+        Ok(PushPlan { remote: "origin".into(), url: "git@example.com:me/app".into(), branch: "main".into(), head: "abc".into(), overview: "abc fix it".into() })
+    }
+    async fn push(&self, _: &Path, plan: &PushPlan) -> anyhow::Result<Output> {
+        self.done.lock().unwrap().push(format!("push {} {}", plan.remote, plan.branch));
+        Ok(Output { text: "ok".into(), code: Some(0), timed_out: false })
+    }
     fn sites(&self) -> Vec<(&'static str, &'static str)> {
         vec![("wikipedia", "knowledge")]
     }
@@ -144,7 +151,7 @@ async fn hotrod() -> Hotrod {
     let agent = Agent {
         system: system.clone(),
         model: model.clone(),
-        shell: Arc::new(Sandbox::new(home.clone(), hidden.clone()).unwrap()),
+        shell: Arc::new(Sandbox::new(home.clone(), hidden.clone(), data.join("commands")).unwrap()),
         files: Files::new(home.clone(), hidden, data.join("backups")),
         store: Arc::new(Store::open(&data.join("hotrod.db")).unwrap()),
         limits: Limits { steps: 8, ..Limits::default() },
@@ -481,6 +488,105 @@ async fn services_and_root_always_ask() {
     assert_eq!(*h.system.done.lock().unwrap(), ["restart sync", "root systemctl start a"]);
 }
 
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_folders_are_free_except_in_a_project_of_the_users() {
+    let h = hotrod().await;
+    let write = |p: &str| call("write_file", json!({ "path": p, "content": "x" }));
+    h.script([write("~/fresh/src/main.c"), call("make_folder", json!({ "path": "~/proj/extra" })), write("~/proj/extra/a.rs")]);
+    fs::write(h.home.join("proj/Cargo.toml"), "").unwrap();
+    let mut t = h.start("x").await;
+    let q = t.question().await;
+    assert_eq!(q.summary, "Write ~/proj/extra/a.rs");
+    assert!(h.home.join("fresh/src/main.c").exists());
+    h.reply(&t, &q, "no").await;
+    t.finish().await;
+    // Folders are taken from where the command runs, and announcing something is not doing it.
+    h.script([say("I will build it."), call("run_command", json!({ "command": "mkdir -p target && echo 1 > target/x", "folder": "~/proj", "write": ["target"], "reason": "" }))]);
+    let mut t = h.start("x").await;
+    let q = t.question().await;
+    h.reply(&t, &q, "yes").await;
+    t.finish().await;
+    assert_eq!(h.text("proj/target/x"), "1\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trusted_project_runs_its_commands_but_source_changes_are_still_shown() {
+    let h = hotrod().await;
+    let p = h.home.join("proj");
+    fs::write(p.join(".gitignore"), "target/\n.env\n").unwrap();
+    git(&p, &["init", "-q", "-b", "main"]);
+    git(&p, &["config", "user.name", "Alex"]);
+    git(&p, &["config", "user.email", "alex@example.com"]);
+    git(&p, &["add", "-A"]);
+    git(&p, &["commit", "-qm", "start"]);
+    let run = |c: &str| call("run_command", json!({ "command": c, "folder": "~/proj", "write": ["~/proj"], "reason": "" }));
+
+    h.script([run("mkdir -p target; echo built > target/out; sed -i s/two/2/ main.rs")]);
+    h.read_as("task");
+    let mut t = h.start("format it").await;
+    let q = t.question().await;
+    assert!(q.covers.contains("any command inside ~/proj") && q.covers.contains("still shown"), "{}", q.covers);
+    h.reply(&t, &q, "yes for this conversation").await;
+    // The yes to the command is not a yes to what it does to the source.
+    let q = t.question().await;
+    assert!(q.summary.starts_with("Change ~/proj/main.rs, as") && q.preview.contains("-two\n+2"), "{} {}", q.summary, q.preview);
+    assert_eq!((h.text("proj/main.rs").as_str(), h.text("proj/target/out").as_str()), ("one\ntwo\n", "built\n"));
+    h.reply(&t, &q, "yes").await;
+    t.finish().await;
+    assert_eq!(h.text("proj/main.rs"), "one\n2\n");
+    let chat = Some(t.conversation);
+
+    // From now on only the diff is a question, and a no leaves the file alone.
+    h.script([run("rm main.rs && true && echo gone")]);
+    let mut t = h.go_on("x", chat).await;
+    let q = t.question().await;
+    assert!(q.summary.starts_with("Change ~/proj/main.rs") && q.preview.contains("+++ /dev/null"), "{}", q.preview);
+    h.reply(&t, &q, "no").await;
+    t.finish().await;
+    assert!(p.join("main.rs").exists() && h.last_result().contains("decided against it"));
+    // Another project is not covered, and neither is the network.
+    fs::create_dir_all(h.home.join("other")).unwrap();
+    fs::write(h.home.join("other/Makefile"), "").unwrap();
+    h.script([call("run_command", json!({ "command": "true", "folder": "~/other", "write": ["~/other"], "reason": "" })), call("run_command", json!({ "command": "true", "folder": "~/proj", "network": true, "reason": "" }))]);
+    let mut t = h.go_on("x", chat).await;
+    for _ in 0..2 {
+        let q = t.question().await;
+        h.reply(&t, &q, "yes").await;
+    }
+    t.finish().await;
+
+    // Commits are shown whole, and can be taken back. Pushing is its own question.
+    fs::write(p.join("notes.md"), "n").unwrap();
+    let commit = |files: &[&str]| call("commit", json!({ "project": "~/proj", "commits": [{ "message": "use digits", "files": files }] }));
+    h.script([call("shell", json!({ "command": "git commit -am x", "folder": "~/proj" })), commit(&["missing.rs"]), commit(&["main.rs"]), call("push", json!({ "project": "~/proj" }))]);
+    let mut t = h.go_on("commit and push it", chat).await;
+    let q = t.question().await;
+    assert_eq!(q.preview, "1. use digits\n     changed  main.rs\n\nLeft uncommitted: notes.md\n");
+    assert_eq!(q.covers, "");
+    assert_eq!(git(&p, &["log", "--format=%s"]), "start");
+    h.reply(&t, &q, "yes").await;
+    let q = t.question().await;
+    assert!(q.summary.contains("to origin (git@example.com:me/app)") && q.preview.contains("abc fix it"), "{}", q.summary);
+    h.reply(&t, &q, "no").await;
+    t.finish().await;
+    {
+        let results = h.model.results.lock().unwrap();
+        assert!(results.iter().any(|r| r.contains("Use commit instead")) && results.iter().any(|r| r.contains("The uncommitted files are: main.rs, notes.md")), "{results:#?}");
+    }
+    assert_eq!(git(&p, &["log", "--format=%s"]), "use digits\nstart");
+    assert!(h.system.done.lock().unwrap().is_empty());
+    assert_eq!(h.undo().await, 200);
+    assert_eq!((git(&p, &["log", "--format=%s"]).as_str(), h.text("proj/main.rs").as_str()), ("start", "one\n2\n"));
+    assert_eq!(h.undo().await, 200);
+    assert_eq!(h.text("proj/main.rs"), "one\ntwo\n", "what the command changed can be undone too");
+}
+
 /// From real use: this took three root commands, three passwords and six questions.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_project_is_made_and_deleted_without_a_question() {
@@ -506,7 +612,7 @@ async fn a_new_project_is_made_and_deleted_without_a_question() {
             _ => {}
         }
     }
-    assert!(diffs.len() == 2 && diffs[0].contains("+int main() {}"), "every diff is still shown: {diffs:?}");
+    assert!(diffs.len() == 3 && diffs[2].contains("New, empty file") && diffs[0].contains("+int main() {}"), "every diff is still shown: {diffs:?}");
     assert_eq!(failed, 0);
     {
         let results = h.model.results.lock().unwrap();

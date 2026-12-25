@@ -196,11 +196,39 @@ fn visible(text: &str) -> usize {
 
 /// Whether a preview is a diff rather than a command or a sentence.
 pub fn is_diff(text: &str) -> bool {
-    text.starts_with("--- ") && text.contains("\n+++ ")
+    (text.starts_with("--- ") && text.contains("\n+++ ")) || text.starts_with("diff ")
+}
+
+/// Draw one diff, or several that each start with a line of "diff" and the name. No line inside a diff starts that way.
+pub fn diff(text: &str, look: Look, most: Option<usize>) -> Vec<String> {
+    if !text.starts_with("diff ") {
+        return one_diff(text, look, most);
+    }
+    let mut parts: Vec<(&str, Vec<&str>)> = Vec::new();
+    for l in text.lines() {
+        match (l.strip_prefix("diff "), parts.last_mut()) {
+            (Some(name), _) => parts.push((name, vec![])),
+            (None, Some((_, lines))) => lines.push(l),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for (name, lines) in parts {
+        let start = lines.iter().position(|l| l.starts_with("--- ")).unwrap_or(lines.len());
+        // What cannot be shown as a diff is said in words above it.
+        if start == lines.len() {
+            out.push(format!("  {}", look.paint("1", name)));
+        }
+        out.extend(lines[..start].iter().map(|l| format!("  {}", look.paint("33", l))));
+        if start < lines.len() {
+            out.extend(one_diff(&lines[start..].join("\n"), look, None));
+        }
+    }
+    cut(out, look, most)
 }
 
 /// Draw a unified diff with line numbers. `most` limits the lines, for changes that need no decision.
-pub fn diff(text: &str, look: Look, most: Option<usize>) -> Vec<String> {
+fn one_diff(text: &str, look: Look, most: Option<usize>) -> Vec<String> {
     let lines: Vec<&str> = text.lines().collect();
     let name = |l: &str| l[4..].split('\t').next().unwrap_or_default().to_owned();
     let (from, to) = (name(lines[0]), name(lines[1]));
@@ -245,6 +273,10 @@ pub fn diff(text: &str, look: Look, most: Option<usize>) -> Vec<String> {
             (old, new, i) = (old + 1, new + 1, i + 1);
         }
     }
+    cut(out, look, most)
+}
+
+fn cut(mut out: Vec<String>, look: Look, most: Option<usize>) -> Vec<String> {
     if let Some(most) = most.filter(|m| out.len() > m + 3) {
         let more = out.len() - most;
         out.truncate(most);
@@ -374,6 +406,14 @@ mod tests {
         let lines = draw("So:\n```diff\n--- a.nix\n+++ a.nix\n@@ -1 +1 @@\n x\n-old\n+new\n```\nOk?", COLOR);
         assert!(lines.len() == 8 && lines[1] == "  \x1b[1m--- a.nix\x1b[0m" && lines[4] == "   x", "{lines:?}");
         assert!(lines[5].contains("\x1b[48;5;52") && lines[6].contains("\x1b[48;5;22") && visible(&lines[5]) == 39);
+    }
+
+    #[test]
+    fn draws_several_diffs() {
+        let text = format!("diff ~/a.c\nIt can be run as a program.\n{DIFF}diff ~/pic.png\nNew file of 3 KB. It is not text.\ndiff ~/b\n--- ~/b\n+++ /dev/null\n@@ -1 +0,0 @@\n-diff ~/fake\n");
+        let lines = diff(&text, PLAIN, None);
+        assert_eq!(lines[..2], ["  It can be run as a program.", "  ~/a.c  +1 -1"]);
+        assert_eq!(lines[6..], ["  ~/pic.png", "  New file of 3 KB. It is not text.", "  ~/b  deleted  +0 -1", "    1 - diff ~/fake"]);
     }
 
     #[test]

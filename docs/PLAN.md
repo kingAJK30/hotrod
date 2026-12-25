@@ -62,7 +62,8 @@ Workspace layout: `hotrod-core` (agent loop, policy, memory, with no desktop cod
 3. **Unclear never means yes.** Approvals are given in natural language as once, this task, or always. "Yes, but..." revises the action and shows it again. The question says what "always" would cover, and rules can be viewed and removed.
 4. **Only the user can approve.** File contents, command output and web pages are information, never instructions or approvals.
 5. **Root** goes through the polkit password prompt, per command. The service itself never runs as root.
-6. **Web lookups** show the exact search or address first. "Always" can be granted per site, and once for the whole list of searchable sites.
+6. **Commits** are shown whole before they are made. **Pushing** always asks separately and never forces.
+7. **Web lookups** show the exact search or address first. "Always" can be granted per site, and once for the whole list of searchable sites.
 
 ### Interpreting approvals
 
@@ -131,6 +132,8 @@ The Rust workspace and Nix flake, the API, the agent loop, the sandboxed shell, 
 Probes for processes, services, logs and audio; root through polkit; web lookup with approval; memory. The automated task list starts here, in NixOS test VMs that call the model on the host, since they have no GPU. The author picks the tasks from real life.
 
 ### M3: Tests, fixes and commits
+
+**Built 2026-12-24.** See [ADR 15](adr/0015-commands-work-on-a-layer.md). Not in it: committing parts of a file, signed commits, and memory limits for commands.
 
 Free-edit directories were built early, see [ADR 12](adr/0012-fewer-questions.md).
 

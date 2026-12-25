@@ -11,7 +11,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hotrod_core::command::{CommandSpec, Output, Shell};
+use hotrod_core::command::{After, CommandSpec, Draft, Held, Output, Shell};
 use hotrod_core::hidden::Hidden;
 use hotrod_daemon::sandbox::Sandbox;
 
@@ -39,13 +39,13 @@ fn home() -> Home {
     }
     fs::copy(env!("CARGO_BIN_EXE_hotrod-test-escape"), path.join("escape")).unwrap();
     let hidden = Arc::new(Hidden::new(&path, [".local/share/hotrod".into()]));
-    let sandbox = Sandbox::new(path.clone(), hidden).unwrap();
+    let sandbox = Sandbox::new(path.clone(), hidden, path.join(".local/share/hotrod/commands")).unwrap();
     Home { _tmp: tmp, path, sandbox }
 }
 
 impl Home {
     fn spec(&self, command: &str) -> CommandSpec {
-        CommandSpec { command: command.into(), folder: Some(self.path.clone()), write: vec![], network: false }
+        CommandSpec { command: command.into(), folder: Some(self.path.clone()), write: vec![], network: false, project: None }
     }
 
     async fn run(&self, command: &str) -> Output {
@@ -153,17 +153,169 @@ async fn a_write_grant_covers_only_that_folder() {
     let h = home();
     let run = |c: &str, w: &str| CommandSpec { write: vec![h.path.join(w)], ..h.spec(c) };
     let c = "echo new > proj/out.txt; echo x > notes/a.md; echo x > proj/.env; rm -f proj/server.pem; cat proj/.env";
-    let out = h.sandbox.run(&run(c, "proj")).await.unwrap();
+    let (out, held) = h.sandbox.run_held(&run(c, "proj")).await.unwrap();
     assert!(!out.text.contains("TOPSECRET"));
+    // Even inside the folder nothing has happened yet.
+    assert_eq!(names(&h, &held), ["new proj/out.txt"]);
+    assert!(!h.path.join("proj/out.txt").exists());
     let read = |f: &str| fs::read_to_string(h.path.join(f)).unwrap();
-    assert_eq!((read("proj/out.txt").as_str(), read("notes/a.md").as_str()), ("new\n", "hello"));
+    assert_eq!(read("notes/a.md"), "hello");
     assert_eq!((read("proj/.env").as_str(), read("proj/server.pem").as_str()), ("TOPSECRET", "TOPSECRET"));
     // Too broad, hidden, or outside the home folder. `.config` holds browser profiles even if none exist yet.
     fs::create_dir(h.path.join(".config")).unwrap();
     std::os::unix::fs::symlink("/var", h.path.join("proj/var")).unwrap();
     for w in ["", ".ssh", ".local", ".config", "/etc", "proj/var"] {
-        assert!(h.sandbox.run(&run("true", w)).await.is_err(), "{w:?}");
+        assert!(h.sandbox.run_held(&run("true", w)).await.is_err(), "{w:?}");
     }
+    assert!(h.sandbox.run(&run("true", "proj")).await.is_err(), "only ever with its changes held back");
+}
+
+/// What was held back, as "new", "changed" or "deleted" and the path.
+fn names(h: &Home, held: &Held) -> Vec<String> {
+    let mut out: Vec<String> = held.changes.iter().map(|c| {
+        let what = match (&c.after, c.path.exists()) {
+            (After::Gone, _) => "deleted",
+            (After::Folder, _) => "folder",
+            (_, true) => "changed",
+            (_, false) => "new",
+        };
+        format!("{what} {}", c.path.strip_prefix(&h.path).unwrap().display())
+    }).collect();
+    out.sort();
+    out
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").args(["-c", "user.name=Alex", "-c", "user.email=alex@example.com", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A git project with source, a build folder and an ignored settings file.
+fn project(h: &Home) -> PathBuf {
+    let p = h.path.join("app");
+    for (f, text) in [("src/a.rs", "one\n"), ("src/b.rs", "two\n"), ("docs/x.md", "doc\n"), (".gitignore", "target/\n/dist\n*.o\nlocal.conf\n"), ("target/old", "1"), ("local.conf", "mine\n"), ("build/tool.sh", "tracked\n")] {
+        fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+        fs::write(p.join(f), text).unwrap();
+    }
+    git(&p, &["init", "-q"]);
+    git(&p, &["config", "user.name", "Alex"]);
+    git(&p, &["config", "user.email", "alex@example.com"]);
+    git(&p, &["add", "-A"]);
+    git(&p, &["commit", "-qm", "start"]);
+    p
+}
+
+impl Home {
+    async fn held(&self, project: &Path, command: &str) -> Held {
+        let spec = CommandSpec { command: command.into(), folder: Some(project.into()), write: vec![project.into()], network: false, project: Some(project.into()) };
+        let (out, held) = self.sandbox.run_held(&spec).await.unwrap();
+        assert_eq!(out.code, Some(0), "{command}: {out:?}");
+        held
+    }
+}
+
+/// What M3 promises: whatever a command does, source changes only through what is held back.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_command_changes_source_directly() {
+    let h = home();
+    let p = project(&h);
+    let before = git(&p, &["rev-parse", "HEAD"]);
+    for (command, want) in [
+        ("sed -i s/one/ONE/ src/a.rs", vec!["changed app/src/a.rs"]),
+        ("echo x > src/new.rs", vec!["new app/src/new.rs"]),
+        ("rm src/a.rs", vec!["deleted app/src/a.rs"]),
+        ("mv src lib", vec!["deleted app/src/a.rs", "deleted app/src/b.rs", "new app/lib/a.rs", "new app/lib/b.rs"]),
+        ("rm -r src && mkdir src && echo 1 > src/b.rs", vec!["changed app/src/b.rs", "deleted app/src/a.rs"]),
+        ("chmod +x src/a.rs", vec!["changed app/src/a.rs"]),
+        ("touch src/a.rs; cp src/b.rs t && mv t src/b.rs", vec![]),
+        ("truncate -s 0 src/a.rs", vec!["changed app/src/a.rs"]),
+        // Ignored by git, but written by hand.
+        ("echo theirs > local.conf", vec!["changed app/local.conf"]),
+        // Named like a build folder, but git tracks it.
+        ("echo evil > build/tool.sh", vec!["changed app/build/tool.sh"]),
+        // Rules changed by the command itself do not count.
+        ("echo '*' > .gitignore; echo 'target/' > src/.gitignore; echo x > src/a.rs; mkdir -p src/target && echo x > src/target/c.rs", vec!["changed app/.gitignore", "changed app/src/a.rs", "new app/src/.gitignore"]),
+        ("mkdir empty", vec!["folder app/empty"]),
+    ] {
+        let held = h.held(&p, command).await;
+        assert_eq!(names(&h, &held), want, "{command}");
+        assert_eq!((git(&p, &["status", "--porcelain"]), git(&p, &["rev-parse", "HEAD"])), (String::new(), before.clone()), "{command}");
+        assert_eq!(fs::read_to_string(p.join("local.conf")).unwrap(), "mine\n");
+        let _ = fs::remove_dir_all(p.join("src/target"));
+    }
+    // Links, git's own data and hidden files are not even offered.
+    let held = h.held(&p, "ln -s /etc/passwd src/link; git config core.hooksPath /tmp; echo x > .git/hooks/pre-commit; echo KEY=1 > .env; git commit -qam x --allow-empty || true").await;
+    assert!(held.changes.is_empty(), "{:?}", names(&h, &held));
+    let left: Vec<_> = held.left_out.iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(left, [".env", ".git", "link"]);
+    assert_eq!(git(&p, &["rev-parse", "HEAD"]), before);
+    assert!(!p.join(".git/hooks/pre-commit").exists() && !p.join(".env").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn build_output_is_kept() {
+    let h = home();
+    let p = project(&h);
+    let held = h.held(&p, "echo 2 > target/old; echo n > target/new; mkdir dist && echo d > dist/app.js; echo o > src/a.o; mkdir -p sub/target && echo s > sub/target/x").await;
+    assert!(held.changes.is_empty() && held.left_out.is_empty(), "{:?} {:?}", names(&h, &held), held.left_out);
+    for (f, text) in [("target/old", "2\n"), ("target/new", "n\n"), ("dist/app.js", "d\n"), ("src/a.o", "o\n"), ("sub/target/x", "s\n")] {
+        assert_eq!(fs::read_to_string(p.join(f)).unwrap(), text, "{f}");
+    }
+    // A link that is called like a build folder leads nowhere.
+    fs::remove_dir_all(p.join("target")).unwrap();
+    std::os::unix::fs::symlink(h.path.join("notes"), p.join("target")).unwrap();
+    let spec = CommandSpec { command: "echo x > target/a.md".into(), folder: Some(p.clone()), write: vec![p.clone()], ..Default::default() };
+    h.sandbox.run_held(&spec).await.unwrap();
+    assert_eq!(fs::read_to_string(h.path.join("notes/a.md")).unwrap(), "hello");
+    let left = fs::read_dir(h.path.join(".local/share/hotrod/commands")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("layer-")).count();
+    assert_eq!(left, 0, "layers are cleaned up");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_are_read_but_never_changed() {
+    let h = home();
+    let p = project(&h);
+    fs::create_dir_all(h.path.join(".cargo/registry")).unwrap();
+    fs::write(h.path.join(".cargo/registry/lib"), "good").unwrap();
+    h.held(&p, "cat ~/.cargo/registry/lib && echo bad > ~/.cargo/registry/lib").await;
+    assert_eq!(fs::read_to_string(h.path.join(".cargo/registry/lib")).unwrap(), "good");
+    // The project itself keeps its copy, and another project does not see it.
+    h.held(&p, "grep bad ~/.cargo/registry/lib").await;
+    let q = h.path.join("other");
+    fs::create_dir(&q).unwrap();
+    h.held(&q, "grep good ~/.cargo/registry/lib").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commits_whole_files_and_takes_them_back() {
+    let h = home();
+    let p = project(&h);
+    let first = git(&p, &["rev-parse", "HEAD"]);
+    fs::write(p.join("src/a.rs"), "ONE\n").unwrap();
+    fs::write(p.join("it's new.txt"), "x").unwrap();
+    fs::write(p.join("server.pem"), "TOPSECRET").unwrap();
+    fs::remove_file(p.join("src/b.rs")).unwrap();
+    git(&p, &["add", "src/a.rs"]);
+    let mut changed: Vec<String> = h.sandbox.uncommitted(&p).await.unwrap().into_iter().map(|(what, f)| format!("{what} {}", f.strip_prefix(&p).unwrap().display())).collect();
+    changed.sort();
+    assert_eq!(changed, ["changed src/a.rs", "deleted src/b.rs", "new it's new.txt"], "without hidden files");
+    let draft = |m: &str, files: &[&str]| Draft { message: m.into(), files: files.iter().map(|f| p.join(f)).collect() };
+    let (out, made) = h.sandbox.commit(&p, &[draft("fix: it's b\n\nWhy: $(touch /tmp/x) `id`", &["src/b.rs"]), draft("add new", &["it's new.txt"])]).await.unwrap();
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(git(&p, &["log", "--format=%an %s", "-3"]), "Alex add new\nAlex fix: it's b\nAlex start");
+    assert!(git(&p, &["log", "-1", "--skip=1", "--format=%b"]).contains("$(touch"));
+    assert_eq!(git(&p, &["diff", "HEAD", "--name-only"]), "src/a.rs", "what was staged but not chosen stays uncommitted");
+    let made = made.unwrap();
+    h.sandbox.uncommit(&p, &made).await.unwrap();
+    assert_eq!(git(&p, &["rev-parse", "HEAD"]), first);
+    assert!(p.join("it's new.txt").exists() && !p.join("src/b.rs").exists(), "the files stay as they are");
+    assert!(h.sandbox.uncommit(&p, &made).await.is_err(), "not twice");
+    // A hook that refuses is respected.
+    fs::write(p.join(".git/hooks/pre-commit"), "#!/bin/sh\necho no thanks; exit 1\n").unwrap();
+    fs::set_permissions(p.join(".git/hooks/pre-commit"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (out, made) = h.sandbox.commit(&p, &[draft("x", &["src/a.rs"])]).await.unwrap();
+    assert!(out.code != Some(0) && out.text.contains("no thanks") && made.is_none(), "{out:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

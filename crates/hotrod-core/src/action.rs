@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::command::CommandSpec;
+use crate::command::{CommandSpec, Draft, FileChange};
 use crate::hidden::show;
 use crate::system::{AudioChange, Probe, ServiceVerb, web_host};
 
@@ -12,7 +12,13 @@ use crate::system::{AudioChange, Probe, ServiceVerb, web_host};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     /// A sandboxed command. Without `write` or `network` it can only read.
-    Command { command: String, folder: Option<PathBuf>, write: Vec<PathBuf>, network: bool, reason: String },
+    Command { command: String, folder: Option<PathBuf>, write: Vec<PathBuf>, network: bool, project: Option<PathBuf>, reason: String },
+    /// Make the changes a command wanted to make to the user's files.
+    Apply { command: String, changes: Vec<FileChange> },
+    /// `state` sums up the files as they were when the commits were drafted.
+    Commit { project: PathBuf, commits: Vec<Draft>, overview: String, state: String },
+    /// `head` is the commit that is sent, and `overview` lists what is new in it.
+    Push { project: PathBuf, remote: String, url: String, branch: String, head: String, overview: String },
     Read { paths: Vec<PathBuf> },
     /// Create a file, or replace its whole content.
     Write { path: PathBuf, content: String },
@@ -42,8 +48,8 @@ pub enum Action {
 impl Action {
     pub fn command_spec(&self) -> Option<CommandSpec> {
         match self {
-            Action::Command { command, folder, write, network, .. } => {
-                Some(CommandSpec { command: command.clone(), folder: folder.clone(), write: write.clone(), network: *network })
+            Action::Command { command, folder, write, network, project, .. } => {
+                Some(CommandSpec { command: command.clone(), folder: folder.clone(), write: write.clone(), network: *network, project: project.clone() })
             }
             _ => None,
         }
@@ -79,9 +85,13 @@ impl Action {
     pub fn summary(&self, home: &Path) -> String {
         let s = |p: &PathBuf| show(home, p);
         match self {
-            Action::Command { command, folder, write, network, .. } => {
+            Action::Command { command, folder, write, network, project, .. } => {
                 let mut grants = Vec::new();
-                if !write.is_empty() {
+                if let ([one], Some(p)) = (&write[..], project)
+                    && one == p
+                {
+                    grants.push("keeping what it builds there".to_owned());
+                } else if !write.is_empty() {
                     grants.push(format!("changing files in {}", write.iter().map(s).collect::<Vec<_>>().join(", ")));
                 }
                 if *network {
@@ -94,6 +104,12 @@ impl Action {
                 let place = folder.as_ref().map_or(String::new(), |f| format!(" in {}", s(f)));
                 format!("Run `{}`{place}{with}", command.trim())
             }
+            Action::Apply { command, changes } => match &changes[..] {
+                [one] => format!("Change {}, as `{}` wants", s(&one.path), command.trim()),
+                _ => format!("Change {} files, as `{}` wants", changes.len(), command.trim()),
+            },
+            Action::Commit { project, commits, .. } => format!("Make {} in {}", if commits.len() == 1 { "1 commit".into() } else { format!("{} commits", commits.len()) }, s(project)),
+            Action::Push { project, remote, url, branch, .. } => format!("Push {branch} of {} to {remote} ({url})", s(project)),
             Action::Read { paths } => format!("Read {}", paths.iter().map(s).collect::<Vec<_>>().join(", ")),
             Action::Write { path, .. } => format!("Write {}", s(path)),
             Action::Edit { path, .. } => format!("Edit {}", s(path)),

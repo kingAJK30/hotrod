@@ -143,7 +143,7 @@ impl Index {
             let text = match text_of(&f.path) {
                 Some(_) if !slow => break,
                 Some(command) => {
-                    let spec = CommandSpec { command, folder: f.path.parent().map(Path::to_owned), write: vec![], network: false };
+                    let spec = CommandSpec { command, folder: f.path.parent().map(Path::to_owned), write: vec![], network: false, project: None };
                     match self.shell.run(&spec).await {
                         // The program that reads it is missing, so try again another time.
                         Ok(o) if o.code == Some(127) => None,

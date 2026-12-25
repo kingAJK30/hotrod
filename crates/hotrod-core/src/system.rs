@@ -1,6 +1,6 @@
 //! What Hotrod needs from the computer beyond files and sandboxed commands.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -62,6 +62,16 @@ impl ServiceVerb {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushPlan {
+    pub remote: String,
+    pub url: String,
+    pub branch: String,
+    pub head: String,
+    /// The new commits, one per line.
+    pub overview: String,
+}
+
 #[async_trait]
 pub trait System: Send + Sync {
     /// The operating system and the time, for the model.
@@ -77,6 +87,10 @@ pub trait System: Send + Sync {
     async fn close(&self, app: &str, force: bool) -> Result<Output>;
     /// Run a command as root, after the system has asked for the password. `waiting` gets the process that needs it.
     async fn root(&self, command: &str, waiting: &(dyn Fn(u32) + Send + Sync)) -> Result<Output>;
+    /// What pushing the current branch of a git project would send, and where to.
+    async fn push_plan(&self, project: &Path) -> Result<PushPlan>;
+    /// Push exactly the commit in the plan, never by force.
+    async fn push(&self, project: &Path, plan: &PushPlan) -> Result<Output>;
     /// The websites Hotrod can search, with what each is good for. Empty if that is turned off.
     fn sites(&self) -> Vec<(&'static str, &'static str)>;
     /// Whether an address is on one of those sites.

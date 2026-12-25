@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use hotrod_core::command::Output;
-use hotrod_core::system::{AudioChange, AudioDevice, Probe, ServiceVerb, System, web_host};
+use hotrod_core::system::{AudioChange, AudioDevice, Probe, PushPlan, ServiceVerb, System, web_host};
 use regex::Regex;
 use reqwest::Url;
 use tokio::io::AsyncWriteExt;
@@ -235,6 +235,43 @@ impl System for Desktop {
         })
     }
 
+    async fn push_plan(&self, project: &Path) -> Result<PushPlan> {
+        let ask = |args: &'static [&'static str]| async move { git(project, args, 20).await.map(|(text, code)| (text.trim().to_owned(), code == Some(0))) };
+        let (branch, on_branch) = ask(&["symbolic-ref", "--short", "-q", "HEAD"]).await?;
+        if !on_branch {
+            bail!("the project is not on a branch, so there is nothing to push");
+        }
+        let (head, any) = ask(&["rev-parse", "-q", "--verify", "HEAD"]).await?;
+        if !any {
+            bail!("there are no commits yet");
+        }
+        let (configured, _) = git(project, &["config", "--get", &format!("branch.{branch}.remote")], 20).await?;
+        let (remotes, _) = ask(&["remote"]).await?;
+        let remote = match (configured.trim(), &remotes.lines().collect::<Vec<_>>()[..]) {
+            (r, _) if !r.is_empty() && r != "." => r.to_owned(),
+            (_, []) => bail!("the project has no remote to push to. The user must add one"),
+            (_, [one]) => (*one).to_owned(),
+            (_, many) if many.contains(&"origin") => "origin".into(),
+            _ => bail!("there are several remotes, and the branch has none set"),
+        };
+        let (url, _) = git(project, &["remote", "get-url", "--push", "--", &remote], 20).await?;
+        let (new, _) = git(project, &["log", "--oneline", "--no-decorate", "--max-count=40", "HEAD", "--not", &format!("--remotes={remote}")], 20).await?;
+        if new.trim().is_empty() {
+            bail!("{remote} already has every commit of {branch}");
+        }
+        Ok(PushPlan { remote, url: hotrod_core::guard::redact(url.trim()), branch, head, overview: new.trim_end().to_owned() })
+    }
+
+    async fn push(&self, project: &Path, plan: &PushPlan) -> Result<Output> {
+        let now = self.push_plan(project).await?;
+        if now != *plan {
+            bail!("the branch changed after it was shown, so nothing was pushed. Ask again");
+        }
+        let target = format!("{0}:refs/heads/{0}", plan.branch);
+        let (text, code) = git(project, &["push", "--set-upstream", "--", &plan.remote, &target], 180).await?;
+        Ok(Output { text, code, timed_out: false })
+    }
+
     fn sites(&self) -> Vec<(&'static str, &'static str)> {
         self.sites.list()
     }
@@ -354,6 +391,15 @@ async fn one_service(scope: &str, unit: &str) -> Result<String> {
     let definition: String = definition.chars().take(2500).collect();
     let whose = if scope == "user" { "The user's own service" } else { "System service" };
     Ok(format!("{whose}:\n{text}\nIts definition:\n{definition}\n"))
+}
+
+/// Git as the user, with their keys. Only for fixed commands.
+async fn git(project: &Path, args: &[&str], seconds: u64) -> Result<(String, Option<i32>)> {
+    let mut c = Command::new("git");
+    c.args(["-c", "core.fsmonitor=false"]).args(args).current_dir(project).env("PATH", crate::sandbox::search_path()).env("LC_ALL", "C.UTF-8");
+    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_PAGER", "cat").env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes").stdin(Stdio::null()).kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(seconds), c.output()).await.context("git took too long")?.context("git is not installed")?;
+    Ok((String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr), out.status.code()))
 }
 
 /// A pattern that matches any of the alternatives, taken literally.
@@ -675,6 +721,48 @@ mod tests {
         assert!(manual_part(text, "services.ollama.sockets").contains("no entry called services.ollama.sockets"));
         assert!(!near.contains("no entry"));
         assert!(manual_part(text, "banana").contains("Nothing in this"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pushes_what_was_shown_and_nothing_newer() {
+        struct None;
+        #[async_trait]
+        impl hotrod_core::command::Shell for None {
+            fn check(&self, _: &hotrod_core::command::CommandSpec) -> Result<()> {
+                Ok(())
+            }
+            async fn run(&self, _: &hotrod_core::command::CommandSpec) -> Result<Output> {
+                bail!("not here")
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let (p, far) = (tmp.path().join("p"), tmp.path().join("far.git"));
+        let sh = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git").args(["-c", "user.name=A", "-c", "user.email=a@example.com"]).args(args).current_dir(dir).output().unwrap();
+            assert!(out.status.success(), "{args:?} {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        fs::create_dir(&p).unwrap();
+        sh(tmp.path(), &["init", "-q", "--bare", "far.git"]);
+        sh(&p, &["init", "-q", "-b", "main"]);
+        let hidden = Arc::new(hotrod_core::hidden::Hidden::new(tmp.path(), []));
+        let d = Desktop::new(tmp.path().into(), WebConfig::default(), Arc::new(Index::new(tmp.path().into(), hidden, Arc::new(None), Option::None, false).unwrap())).unwrap();
+        sh(&p, &["commit", "-qm", "one", "--allow-empty"]);
+        assert!(d.push_plan(&p).await.unwrap_err().to_string().contains("no remote"));
+        sh(&p, &["remote", "add", "origin", far.to_str().unwrap()]);
+        let plan = d.push_plan(&p).await.unwrap();
+        assert!(plan.overview.ends_with("one") && plan.branch == "main" && plan.remote == "origin", "{plan:?}");
+        sh(&p, &["commit", "-qm", "two", "--allow-empty"]);
+        assert!(d.push(&p, &plan).await.unwrap_err().to_string().contains("changed after it was shown"));
+        let plan = d.push_plan(&p).await.unwrap();
+        assert_eq!(d.push(&p, &plan).await.unwrap().code, Some(0));
+        assert_eq!(sh(&far, &["log", "--format=%s", "main"]), "two\none");
+        assert!(d.push_plan(&p).await.unwrap_err().to_string().contains("already has every commit"));
+        // History that differs is never overwritten.
+        sh(&p, &["commit", "-qm", "other", "--allow-empty", "--amend"]);
+        let plan = d.push_plan(&p).await.unwrap();
+        assert_ne!(d.push(&p, &plan).await.unwrap().code, Some(0));
+        assert_eq!(sh(&far, &["log", "--format=%s", "main"]), "two\none");
     }
 
     /// Only the choice is tested here. Closing real programs is tested in a VM.

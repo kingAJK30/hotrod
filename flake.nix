@@ -43,7 +43,7 @@
 
       devShells = each (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [ cargo rustc clippy rustfmt bubblewrap poppler-utils unzip ];
+          packages = with pkgs; [ cargo rustc clippy rustfmt bubblewrap git poppler-utils unzip ];
         };
       });
     };

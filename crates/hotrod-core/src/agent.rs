@@ -11,14 +11,14 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::action::{Action, Scope};
 use crate::approval::{Verdict, interpret, wanted_more};
-use crate::command::{CommandSpec, Shell, text_of};
+use crate::command::{CommandSpec, Draft, Held, Shell, text_of};
 use crate::files::{ApplyError, Files, Prepared, Undo};
 use crate::guard::{planted, redact};
 use crate::hidden::{absolute, real, show};
 use crate::model::{Cleaner, Message, Model, Reply, Request, Role};
 use crate::policy::{Known, Ruling, judge};
 use crate::store::Store;
-use crate::system::{AudioChange, AudioDevice, Probe, ServiceVerb, System, names_device, ordered, web_host};
+use crate::system::{AudioChange, AudioDevice, Probe, PushPlan, ServiceVerb, System, names_device, ordered, web_host};
 use crate::task::{Event, Question, Stop, Task};
 
 pub struct Agent {
@@ -83,6 +83,8 @@ If the cause is physical, such as a device that is not detected, no command will
 Use remember for lasting facts that will help later, such as where a project is, a preference, or a fix that worked. Do not remember one-off details.
 What you cannot do yet: see or arrange windows, or open apps.
 When something has stopped and the user wants it back, start it again first, and look deeper only if that fails.
+To run a project's tests, build or formatter, use run_command with the project in both `folder` and `write`. What it builds is kept. What it changes in the user's own files is held back, shown to the user as a diff, and only then made.
+Commit only when the user asks for it. First read `git status --short`, `git diff HEAD` and `git log --oneline -8` with the shell. Then call commit once with all the commits: one for each separate purpose, with messages in the style of the log. The user sees them before anything is committed. Push only when the user asks to push.
 As soon as the evidence explains the problem, stop looking: make the fix, or answer. You do not need to rule out everything else. When you know the answer, stop using tools and reply in plain language, in a few sentences.";
 
 /// After too much looking, only the tools that do something are left.
@@ -106,11 +108,15 @@ fn tools(sites: &[(&str, &str)], act: bool) -> Vec<Value> {
         tool("move_file", "Move or rename a file or folder.", json!({ "from": text("path"), "to": text("new path") }), &["from", "to"]),
         tool("make_folder", "Create an empty folder. Not needed before write_file.", json!({ "path": text("path") }), &["path"]),
         tool("delete_file", "Delete a file, or a folder with everything in it. It is kept for 30 days, so it can be undone.", json!({ "path": text("path") }), &["path"]),
-        tool("run_command", "Run a bash command that has to change files or use the network, such as a build or a download. Ask for as little access as possible. Use the file tools for simple changes.",
-            json!({ "command": text("the command"), "folder": text("the folder to run it in, and the only one it can see. Leave out if it needs none of the user's files"), "write": list("folders or files it may change; leave empty if none"),
+        tool("run_command", "Run a bash command that has to change files or use the network, such as tests, a build, a formatter or a download. Ask for as little access as possible. Use the file tools for simple changes.",
+            json!({ "command": text("the command"), "folder": text("the folder to run it in, and the only one it can see. Leave out if it needs none of the user's files"), "write": list("folders it may change; leave empty if none"),
                 "network": { "type": "boolean", "description": "whether it needs the network" }, "reason": text("why, in one sentence") }), &["command", "reason"]),
         tool("close_app", "Close a running program. Says whether it really ended.",
             json!({ "name": text("its name, as system_status shows it"), "force": { "type": "boolean", "description": "only after closing it normally did not work; loses unsaved work" } }), &["name"]),
+        tool("commit", "Make git commits of whole files. The user is shown all of them first. Does not push.",
+            json!({ "project": text("the project folder"), "commits": { "type": "array", "items": { "type": "object", "required": ["message", "files"], "properties": {
+                "message": text("a short first line, and if needed an empty line and the reason"), "files": list("the files in this commit, relative to the project; each file in one commit only") } } } }), &["project", "commits"]),
+        tool("push", "Push the current branch of a git project. The user is shown what is sent and where. Never forces.", json!({ "project": text("the project folder") }), &["project"]),
         tool("check_path", "Whether a path exists anywhere on this computer, with its kind, owner, permissions and the names inside a folder. Use this, not the shell, for places outside the home folder such as /srv, /mnt or /var, and to see what is in a hidden folder such as ~/.ssh. Hidden files can be listed but never read.",
             json!({ "path": text("the path") }), &["path"]),
         tool("system_status", "Memory, processor and disk use, with memory and processor use added up per application.", json!({}), &[]),
@@ -178,6 +184,8 @@ struct Run<'a> {
     searches: usize,
     /// The tools for looking are gone.
     looked_enough: bool,
+    /// What the last command wanted to change in the user's files.
+    held: Held,
     /// Something read in this task tried to give instructions.
     planted: bool,
 }
@@ -197,6 +205,7 @@ impl Agent {
             prompt: prompt.to_owned(),
             searches: 0,
             looked_enough: false,
+            held: Held::default(),
             planted: false,
         };
         let (stop, answer) = tokio::select! {
@@ -214,6 +223,8 @@ impl Agent {
         let Some((id, summary, undo)) = self.store.undoable(action)? else { return Ok(None) };
         match &undo {
             Undo::Restore { .. } | Undo::MoveBack { .. } | Undo::RestoreFolder { .. } | Undo::RemoveFolders { .. } => self.files.undo(&undo),
+            Undo::Many { .. } => self.files.undo(&undo),
+            Undo::Commits { project, commits } => self.shell.uncommit(project, commits).await,
             Undo::Audio { device, change } => self.system.set_audio(device, change).await,
             Undo::ForgetAgain { id } => self.store.forget(*id).map(drop),
             Undo::RememberAgain { fact } => self.store.remember(fact, "undone").map(drop),
@@ -246,6 +257,7 @@ impl Run<'_> {
         messages.push(Message::new(Role::User, prompt));
 
         let (mut busy, mut stuck) = (Duration::ZERO, 0);
+        let mut nudged = false;
         // Steps since something last changed, and what `version` was then.
         let (mut looks, mut version) = (0, self.version);
         for step in 1..=a.limits.steps {
@@ -262,6 +274,12 @@ impl Run<'_> {
             let reply = self.ask_model(&messages, if last { vec![] } else { tools(&a.system.sites(), self.looked_enough) }).await?;
             busy += start.elapsed();
 
+            if !last && !nudged && reply.calls.is_empty() && only_announces(&reply.content) {
+                nudged = true;
+                messages.push(Message::new(Role::Assistant, reply.content));
+                messages.push(Message::new(Role::User, "[Hotrod: you said what you will do, but called no tool, so nothing happened. Call the tool now, or answer the user.]"));
+                continue;
+            }
             if last || reply.calls.is_empty() {
                 let stop = match (stuck >= 2, last, out_of_time) {
                     (true, ..) | (_, false, _) => Stop::Done,
@@ -344,8 +362,7 @@ impl Run<'_> {
             Ok(a) => a,
             Err(e) => return Ok(format!("error: {e:#}")),
         };
-        let known = Known { own: self.is_own(&action), ordered: self.is_ordered(&action), area: self.area(&action).is_some(), settings: changed_paths(&action).iter().any(|p| p.strip_prefix(self.agent.files.home()).map_or(true, dotted)) };
-        let mut ruling = match judge(&action, |p| self.agent.files.is_code(p), known) {
+        let mut ruling = match self.rule_on(&action) {
             Ok(r) => r,
             Err(refusal) => return Ok(format!("refused: {refusal}")),
         };
@@ -359,13 +376,39 @@ impl Run<'_> {
         self.carry_out(action, ruling).await
     }
 
+    fn rule_on(&self, action: &Action) -> Result<Ruling, String> {
+        let settings = changed_paths(action).iter().any(|p| p.strip_prefix(self.agent.files.home()).map_or(true, dotted));
+        let known = Known { own: self.is_own(action), ordered: self.is_ordered(action), area: self.area(action).is_some(), settings, project: self.whole_project(action).is_some() };
+        judge(action, |p| self.agent.files.is_code(p), known)
+    }
+
+    /// The project a command stays within, if it does and uses no network. A wider yes covers all such commands.
+    fn whole_project(&self, action: &Action) -> Option<PathBuf> {
+        let Action::Command { folder: Some(folder), write, network: false, project: Some(project), .. } = action else { return None };
+        (!write.is_empty() && folder.starts_with(project) && write.iter().all(|w| w.starts_with(project))).then(|| project.clone())
+    }
+
+    /// Whether the user let this project, or one around it, run its own commands.
+    fn is_trusted(&self, project: &Path) -> Result<bool> {
+        let prints: Vec<String> = project.ancestors().map(commands_in).collect();
+        if self.session(|s| prints.iter().any(|p| s.approved.contains(p))) || self.made_here(project) {
+            return Ok(true);
+        }
+        for p in &prints {
+            if self.agent.store.rule_for(p)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn session<T>(&self, f: impl FnOnce(&mut Session) -> T) -> T {
         f(self.agent.sessions.lock().unwrap_or_else(|e| e.into_inner()).entry(self.task.conversation).or_default())
     }
 
     /// Whether everything this changes was made by Hotrod in this conversation.
     fn is_own(&self, action: &Action) -> bool {
-        let own = |p: &Path| self.session(|s| s.made.iter().any(|m| p.starts_with(m)));
+        let own = |p: &Path| self.made_here(p) || (matches!(action, Action::Write { .. }) && self.is_new_place(p));
         // Programs act on what is in dotted folders, such as git's hooks.
         let plain = |p: &Path| p.strip_prefix(self.agent.files.home()).is_ok_and(|p| p.parent().is_none_or(|d| !dotted(d)));
         match action {
@@ -375,6 +418,18 @@ impl Run<'_> {
                 !paths.is_empty() && paths.iter().all(|p| own(p) && plain(p))
             }
         }
+    }
+
+    /// Whether Hotrod made this, or the folder it is in, during this conversation. What it adds to a project of the user's
+    /// belongs to that project.
+    fn made_here(&self, path: &Path) -> bool {
+        let home = self.agent.files.home();
+        self.session(|s| s.made.iter().any(|m| path.starts_with(m) && m.parent().is_none_or(|d| project_root(home, d).is_none())))
+    }
+
+    /// Whether writing this file would start a new folder outside of any project.
+    fn is_new_place(&self, path: &Path) -> bool {
+        path.parent().is_some_and(|d| !d.exists()) && project_root(self.agent.files.home(), path).is_none()
     }
 
     fn is_ordered(&self, action: &Action) -> bool {
@@ -434,7 +489,22 @@ impl Run<'_> {
                 let folder = some("folder").map(|f| files.resolve(&f)).transpose()?.filter(|f| f != files.home());
                 Action::Look { probe: Probe::Files { words, folder, days: args["days"].as_u64() } }
             }
-            "shell" => Action::Command { command: text("command")?, folder: Some(folder()?), write: vec![], network: false, reason: String::new() },
+            "shell" => {
+                let folder = folder()?;
+                // The project's own tools come with trust, because finding them runs the project's own Nix code.
+                let project = match project_root(files.home(), &folder) {
+                    Some(p) if self.is_trusted(&p)? => Some(p),
+                    _ => None,
+                };
+                Action::Command { command: text("command")?, folder: Some(folder), write: vec![], network: false, project, reason: String::new() }
+            }
+            "commit" => self.draft(args).await?,
+            "push" => {
+                let project = path("project")?;
+                let project = git_root(files.home(), &project).context("that is not in a git project")?;
+                let PushPlan { remote, url, branch, head, overview } = self.agent.system.push_plan(&project).await?;
+                Action::Push { project, remote, url, branch, head, overview }
+            }
             "run_command" => {
                 let command = text("command")?;
                 if only_moves_or_deletes(&command) {
@@ -443,11 +513,19 @@ impl Run<'_> {
                 let network = args["network"].as_bool().unwrap_or(false);
                 // Something that can send data out never gets the whole home folder.
                 let folder = Some(folder()?).filter(|f| !(network && f == files.home()));
-                let write = list("write").iter().map(|p| files.resolve(p)).collect::<Result<Vec<PathBuf>>>()?;
+                let base = folder.clone().unwrap_or_else(|| files.home().to_owned());
+                let from_there = |p: &String| if p.trim().starts_with(['/', '~']) { files.resolve(p) } else { files.resolve(&base.join(p.trim()).to_string_lossy()) };
+                let write = list("write").iter().map(from_there).collect::<Result<Vec<PathBuf>>>()?;
                 if self.looked_enough && write.is_empty() && !network {
                     bail!("this only looks, and there has been enough of that. Answer the user now with what you know.");
                 }
-                Action::Command { command, folder, write, network, reason: text("reason").unwrap_or_default() }
+                let project = folder.as_deref().or(write.first().map(PathBuf::as_path)).and_then(|f| project_root(files.home(), f));
+                // Tools write in more places than one expects, and the user's own files are held back anyway.
+                let write = match &project {
+                    Some(p) if !write.is_empty() && write.iter().all(|w| w.starts_with(p)) => vec![p.clone()],
+                    _ => write,
+                };
+                Action::Command { command, folder, write, network, project, reason: text("reason").unwrap_or_default() }
             }
             "read_files" => {
                 let paths = list("paths").iter().map(|p| files.resolve(p)).collect::<Result<Vec<_>>>()?;
@@ -541,6 +619,77 @@ impl Run<'_> {
         })
     }
 
+    /// Turn the model's proposal into commits that git will accept, so that the user is not asked in vain.
+    async fn draft(&self, args: &Value) -> Result<Action> {
+        let files = &self.agent.files;
+        let folder = files.resolve(args["project"].as_str().context("`project` is missing")?)?;
+        let project = git_root(files.home(), &folder).context("that is not in a git project")?;
+        let changed = self.agent.shell.uncommitted(&project).await?;
+        let name = |p: &Path| p.strip_prefix(&project).unwrap_or(p).display().to_string();
+        let (mut commits, mut used, mut overview) = (Vec::new(), HashSet::new(), String::new());
+        for (n, c) in args["commits"].as_array().context("`commits` is missing")?.iter().enumerate() {
+            let message = c["message"].as_str().unwrap_or_default().trim().to_owned();
+            if message.is_empty() || redact(&message) != message {
+                bail!("each commit needs a message, without secrets");
+            }
+            let mut chosen = Vec::new();
+            for f in c["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                let path = if f.starts_with(['/', '~']) { files.resolve(f)? } else { files.resolve(&project.join(f).to_string_lossy())? };
+                let before = chosen.len();
+                // A folder stands for everything changed in it.
+                chosen.extend(changed.iter().map(|(_, p)| p).filter(|p| p.starts_with(&path)).cloned());
+                if chosen.len() == before {
+                    let all: Vec<String> = changed.iter().map(|(_, p)| name(p)).take(60).collect();
+                    bail!("nothing in {f} is uncommitted. The uncommitted files are: {}", if all.is_empty() { "none".into() } else { all.join(", ") });
+                }
+            }
+            chosen.sort();
+            chosen.dedup();
+            if chosen.is_empty() {
+                bail!("the commit \"{message}\" has no files");
+            }
+            if let Some(p) = chosen.iter().find(|p| !used.insert((*p).clone())) {
+                bail!("{} is in more than one commit, but only whole files can be committed. Put it in the one it fits best", name(p));
+            }
+            overview.push_str(&format!("{}. {}\n", n + 1, message.replace('\n', "\n   ")));
+            for p in &chosen {
+                let what = changed.iter().find(|(_, q)| q == p).map_or("", |(w, _)| w.as_str());
+                overview.push_str(&format!("     {what:<8} {}\n", name(p)));
+            }
+            commits.push(Draft { message, files: chosen });
+        }
+        if commits.is_empty() {
+            bail!("`commits` is empty");
+        }
+        let rest: Vec<String> = changed.iter().filter(|(_, p)| !used.contains(p)).map(|(_, p)| name(p)).collect();
+        if !rest.is_empty() {
+            let more = if rest.len() > 12 { format!(" and {} more", rest.len() - 12) } else { String::new() };
+            overview.push_str(&format!("\nLeft uncommitted: {}{more}\n", rest.iter().take(12).cloned().collect::<Vec<_>>().join(", ")));
+        }
+        let state = state_of(&commits);
+        Ok(Action::Commit { project, commits, overview, state })
+    }
+
+    /// Show what a command wanted to change, and make those changes if the user agrees.
+    async fn offer(&mut self, command: &str, held: Held) -> Result<String> {
+        let home = self.agent.files.home().to_owned();
+        let mut out = String::new();
+        for (path, why) in &held.left_out {
+            out.push_str(&format!("\n[Hotrod: the command's change to {} was not kept: {why}.]", show(&home, path)));
+        }
+        if held.changes.is_empty() {
+            return Ok(out);
+        }
+        let names: Vec<String> = held.changes.iter().take(40).map(|c| show(&home, &c.path)).collect();
+        out.push_str(&format!("\n\n[Hotrod: the command wanted to change {} of the user's files: {}. They were held back and shown to the user.]\n", held.changes.len(), names.join(", ")));
+        let action = Action::Apply { command: command.to_owned(), changes: held.changes };
+        let result = match self.rule_on(&action) {
+            Ok(ruling) => Box::pin(self.carry_out(action, ruling)).await?,
+            Err(refusal) => format!("refused: {refusal}"),
+        };
+        Ok(out + &result)
+    }
+
     async fn carry_out(&mut self, action: Action, ruling: Ruling) -> Result<String> {
         let a = self.agent;
         if matches!(action, Action::SearchSites { .. }) {
@@ -563,15 +712,25 @@ impl Run<'_> {
         }
         let summary = action.summary(a.files.home());
         let area = self.area(&action).filter(|_| ruling.ask == Some(Scope::Always));
+        let project = self.whole_project(&action).filter(|_| ruling.ask == Some(Scope::Always));
         let covers = match &area {
+            None if project.is_some() => {
+                let p = show(a.files.home(), project.as_deref().unwrap_or(Path::new("")));
+                format!("running any command inside {p}, without network. What it builds is kept, and changes to your own files are still shown first")
+            }
             Some(a) => format!("creating and changing any file in {}, with each diff still shown", show(self.agent.files.home(), a)),
             None if ruling.ask.is_some_and(|w| w > Scope::Once) => action.rule(a.files.home()),
             None => String::new(),
         };
-        let fingerprint = area.as_ref().map_or_else(|| action.fingerprint(), |a| edits_in(a));
+        let fingerprint = match (&area, &project) {
+            (Some(a), _) => edits_in(a),
+            (None, Some(p)) => commands_in(p),
+            _ => action.fingerprint(),
+        };
         // An earlier yes for a folder covers the folders inside it.
         let earlier: Vec<Vec<String>> = match &area {
             Some(_) => changed_paths(&action).iter().map(|p| p.ancestors().skip(1).map(edits_in).collect()).collect(),
+            None if project.is_some() => vec![project.iter().flat_map(|p| p.ancestors()).map(commands_in).collect()],
             None => vec![vec![fingerprint.clone()]],
         };
         let new_paths: Vec<PathBuf> = changed_paths(&action).into_iter().filter(|p| !p.exists()).filter_map(|p| p.ancestors().take_while(|a| !a.exists()).last().map(Path::to_owned)).collect();
@@ -681,6 +840,10 @@ impl Run<'_> {
         if said.split_whitespace().count() > 3 {
             out.push_str(&format!("\n\n[The user approved this, saying: \"{said}\"]"));
         }
+        if let Action::Command { command, .. } = &action {
+            let held = std::mem::take(&mut self.held);
+            out.push_str(&self.offer(command, held).await?);
+        }
         Ok(out)
     }
 
@@ -731,6 +894,23 @@ impl Run<'_> {
                 a.system.show_page(url).await?;
                 return done("Opened in the user's browser. You cannot see it.");
             }
+            Action::Commit { project, commits, state, .. } => {
+                if state_of(commits) != *state {
+                    bail!("the files changed after the commits were shown, so nothing was committed. Draft them again");
+                }
+                self.turn.give_up();
+                let (out, made) = a.shell.commit(project, commits).await?;
+                if let Some(made) = made {
+                    a.store.set_undo(id, &Undo::Commits { project: project.clone(), commits: made })?;
+                }
+                return Ok((if out.code == Some(0) { "committed".into() } else { "git or one of the project's hooks refused".into() }, out.text, out.code == Some(0)));
+            }
+            Action::Push { project, remote, url, branch, head, overview } => {
+                self.turn.give_up();
+                let plan = PushPlan { remote: remote.clone(), url: url.clone(), branch: branch.clone(), head: head.clone(), overview: overview.clone() };
+                let out = a.system.push(project, &plan).await?;
+                return Ok((if out.code == Some(0) { "pushed".into() } else { "the push did not work".into() }, out.text, out.code == Some(0)));
+            }
             Action::Web { url, .. } => {
                 self.turn.give_up();
                 return Ok(("read the page".into(), a.system.fetch(url).await?, true));
@@ -756,7 +936,19 @@ impl Run<'_> {
                 let task = self.task;
                 a.system.root(command, &|process| task.emit(Event::Password { process })).await?
             }
-            _ => a.shell.run(&action.command_spec().context("not a command")?).await?,
+            _ => {
+                let spec = action.command_spec().context("not a command")?;
+                if spec.write.is_empty() {
+                    a.shell.run(&spec).await?
+                } else {
+                    let (out, held) = a.shell.run_held(&spec).await?;
+                    // A command that was cut off may have left things half done.
+                    if out.code.is_some() {
+                        self.held = held;
+                    }
+                    out
+                }
+            }
         };
         let result = match (out.code, out.timed_out) {
             (Some(c), _) => format!("exit code {c}"),
@@ -771,7 +963,7 @@ impl Run<'_> {
 
     async fn read_document(&self, path: &Path, command: String) -> String {
         let name = show(self.agent.files.home(), path);
-        let spec = CommandSpec { command, folder: path.parent().map(Path::to_owned), write: vec![], network: false };
+        let spec = CommandSpec { command, folder: path.parent().map(Path::to_owned), write: vec![], network: false, project: None };
         match self.agent.shell.run(&spec).await {
             Ok(o) if o.code == Some(0) && !o.text.trim().is_empty() => format!("== {name}\n{}", clip(&o.text, MAX_RESULT - 200)),
             Ok(o) if o.code == Some(0) => format!("== {name}\nerror: it holds no text; it may be a scan or pictures"),
@@ -847,6 +1039,13 @@ impl Run<'_> {
 
 /// The tool that does what a command tries to do but cannot, inside the sandbox.
 fn better_tool(command: &str) -> Option<&'static str> {
+    // Git's own data is out of reach for commands, so that a commit is always shown first.
+    let git = parts(command).filter(|(program, _)| *program == "git").find_map(|(_, words)| words.into_iter().find(|w| ["add", "commit", "push"].contains(w)));
+    match git {
+        Some("push") => return Some("push"),
+        Some(_) => return Some("commit"),
+        None => {}
+    }
     command.split(['|', ';', '&', '\n', '(']).find_map(|part| match part.split_whitespace().next()? {
         "systemctl" | "service" | "crontab" => Some("service_status or control_service"),
         "journalctl" | "dmesg" => Some("read_logs"),
@@ -927,8 +1126,37 @@ fn changed_paths(action: &Action) -> Vec<&PathBuf> {
     match action {
         Action::Write { path, .. } | Action::Edit { path, .. } | Action::Delete { path } | Action::MakeFolder { path } => vec![path],
         Action::Move { from, to } => vec![from, to],
+        Action::Apply { changes, .. } => changes.iter().map(|c| &c.path).collect(),
         _ => vec![],
     }
+}
+
+/// Whether a reply only says what comes next, as if a tool call followed.
+fn only_announces(reply: &str) -> bool {
+    let start = reply.trim_start();
+    reply.len() < 400 && ["I will ", "I'll ", "Let me ", "I am going to ", "I'm going to "].iter().any(|s| start.starts_with(s)) && !reply.contains('?')
+}
+
+/// The git project a path is in, below the home folder.
+fn git_root(home: &Path, path: &Path) -> Option<PathBuf> {
+    path.ancestors().take_while(|p| p.starts_with(home) && *p != home).find(|p| p.join(".git").exists()).map(Path::to_owned)
+}
+
+/// The project a path is in: its git project, or else the nearest folder that a build tool would call one.
+fn project_root(home: &Path, path: &Path) -> Option<PathBuf> {
+    const SIGNS: &[&str] = &["flake.nix", "shell.nix", "Cargo.toml", "package.json", "pyproject.toml", "setup.py", "go.mod", "Makefile", "CMakeLists.txt", "meson.build", "build.gradle", "pom.xml", "justfile", "Gemfile", "composer.json", "build.zig", "mix.exs"];
+    git_root(home, path).or_else(|| path.ancestors().take_while(|p| p.starts_with(home) && *p != home).find(|p| SIGNS.iter().any(|s| p.join(s).exists())).map(Path::to_owned))
+}
+
+/// Sums up what is in the files of some commits.
+fn state_of(commits: &[Draft]) -> String {
+    let all: String = commits.iter().flat_map(|c| &c.files).map(|f| std::fs::read(f).map_or("gone".into(), |d| crate::files::hash(&d))).collect();
+    crate::files::hash(all.as_bytes())
+}
+
+/// The fingerprint of a yes to a project's own commands.
+fn commands_in(project: &Path) -> String {
+    format!("commands in {}", project.display())
 }
 
 fn dotted(path: &Path) -> bool {
@@ -956,6 +1184,10 @@ fn subject(action: &Action) -> String {
         Action::Audio { .. } => "audio".into(),
         Action::Service { unit, .. } => format!("service {unit}"),
         Action::Root { .. } => "root".into(),
+        // A no to these changes is not a no to other ones.
+        Action::Apply { .. } => action.fingerprint(),
+        Action::Commit { .. } => "commit".into(),
+        Action::Push { .. } => "push".into(),
         Action::Close { app, .. } => format!("close {app}"),
         Action::Web { .. } | Action::SearchSites { .. } => "web".into(),
         Action::ShowPage { .. } => "browser".into(),
@@ -968,6 +1200,8 @@ fn subject(action: &Action) -> String {
 fn preview(action: &Action, prepared: Option<&Prepared>) -> String {
     match (action, prepared) {
         (_, Some(p)) => p.preview.clone(),
+        (Action::Commit { overview, .. }, _) => overview.clone(),
+        (Action::Push { overview, .. }, _) => format!("New commits that would be sent:\n{overview}"),
         (Action::Web { url, .. } | Action::ShowPage { url }, _) => url.clone(),
         (Action::Command { command, reason, .. } | Action::Root { command, reason }, _) if !reason.is_empty() => format!("{command}\n\nHotrod's reason: {reason}"),
         (Action::Command { command, .. } | Action::Root { command, .. }, _) => command.clone(),
@@ -1025,6 +1259,8 @@ mod tests {
         assert_eq!(better_tool("cd x && journalctl -u a | tail"), Some("read_logs"));
         assert_eq!(better_tool("ps aux | grep fire"), Some("system_status"));
         assert_eq!(better_tool("grep -r systemctl ."), None);
+        assert_eq!(better_tool("cd x && git -C y commit -am hi"), Some("commit"));
+        assert_eq!(better_tool("git log --grep=commit; git diff"), None);
         assert_eq!(unseen_path("ls -d '/srv/disk' && x"), Some("/srv/disk"));
         assert_eq!(unseen_path("cat /etc/hosts ./var/x /variable"), None);
     }
@@ -1045,6 +1281,14 @@ mod tests {
             assert!(!searches_home(c, home, true), "{c}");
         }
         assert!(!searches_home("grep -r x .", home, false));
+    }
+
+    #[test]
+    fn tells_a_plan_from_an_answer() {
+        assert!(only_announces("I will group your changes into two commits: one for the pricing and one for the documentation."));
+        for r in ["I grouped them into two commits.", "I will do that once you tell me which folder. Which one is it?", "The build works. I will leave it at that."] {
+            assert!(!only_announces(r), "{r}");
+        }
     }
 
     #[test]

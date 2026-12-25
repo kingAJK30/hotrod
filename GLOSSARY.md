@@ -53,7 +53,7 @@ An **Approval** given as "always", kept as a narrow rule the user can view and r
 _Avoid_: Allowlist entry, policy
 
 **Trusted project**:
-A project folder whose own commands may run and write inside it. Trust does not allow Hotrod to edit code without asking.
+A project folder whose own commands may run without **Approval**, because the user said yes to that for the conversation or always. What they build is kept. What they change in the user's own files is still shown as a diff.
 _Avoid_: Allowed project, safe folder
 
 **Free-edit directory**:

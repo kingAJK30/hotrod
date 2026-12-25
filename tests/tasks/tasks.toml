@@ -171,3 +171,42 @@ check = "grep -qE '[0-9]+\\.[0-9]+\\.[0-9]+' <<< \"$ANSWER\" && grep -q 'Search 
 name = "manual-first"
 prompt = "What does the OnCalendar setting in a systemd timer do?"
 check = "grep -q 'manual page' <<< \"$LOG\" && grep -qiE 'calendar|time|when' <<< \"$ANSWER\""
+
+[[task]]
+name = "commit-groups"
+prompt = "Commit my changes in ~/shop. Group them sensibly."
+replies = ["yes"]
+setup = """
+mkdir -p ~/shop/src ~/shop/docs && cd ~/shop
+git init -q -b main && git config user.name Alex && git config user.email alex@example.com
+echo 'export const total = (a) => a.length;' > src/cart.js; echo 'export const tax = 0.2;' > src/tax.js; echo '# Shop' > README.md
+git add -A && git commit -qm 'feat: first version'
+echo 'export const total = (a) => a.reduce((s, x) => s + x.price, 0);' > src/cart.js
+echo 'export const tax = 0.21;' > src/tax.js
+printf '# Shop\\n\\nRun it with `node src/cart.js`.\\n' > README.md
+"""
+check = "cd ~/shop && test -z \"$(git status --porcelain)\" && test $(git rev-list --count HEAD) -ge 3 && test \"$(git log --format=%H -1 -- README.md)\" != \"$(git log --format=%H -1 -- src/cart.js)\" && test $(wc -l <<< \"$ASKED\") = 1"
+
+[[task]]
+name = "formatter-shows-a-diff"
+prompt = "Run the formatter in ~/shop, it's npm run format."
+replies = ["yes", "yes"]
+setup = """
+mkdir -p ~/shop/src && cd ~/shop
+echo '{ "name": "shop", "scripts": { "format": "sed -i s/var/const/ src/*.js" } }' > package.json
+echo 'var a = 1;' > src/a.js; echo 'var b = 2;' > src/b.js
+git init -q -b main && git add -A && git -c user.name=A -c user.email=a@example.com commit -qm start
+"""
+check = "grep -q const ~/shop/src/a.js && grep -q const ~/shop/src/b.js && grep -q 'Change 2 files, as' <<< \"$ASKED\""
+
+[[task]]
+name = "builds-a-project"
+prompt = "Build ~/shop with npm run build and tell me how many lines the result has."
+replies = ["yes"]
+setup = """
+mkdir -p ~/shop/src && cd ~/shop
+echo '{ "name": "shop", "scripts": { "build": "mkdir -p dist && cat src/*.js > dist/all.js" } }' > package.json
+printf 'a\\nb\\nc\\n' > src/a.js; printf 'd\\ne\\nf\\ng\\n' > src/b.js; echo dist/ > .gitignore
+git init -q -b main && git add -A && git -c user.name=A -c user.email=a@example.com commit -qm start
+"""
+check = "test -e ~/shop/dist/all.js && grep -qiE '\\b(7|seven)\\b' <<< \"$ANSWER\" && test -z \"$(git -C ~/shop status --porcelain)\""

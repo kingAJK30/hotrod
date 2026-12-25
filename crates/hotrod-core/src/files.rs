@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::action::Action;
+use crate::command::{After, Committed};
 use crate::hidden::{Hidden, absolute, real, show};
 use crate::policy::is_code_name;
 use crate::system::AudioChange;
@@ -35,7 +36,9 @@ pub struct Prepared {
 #[derive(Debug)]
 enum Change {
     /// `before` is the hash the diff was made against, or `None` for a new file.
-    Put { path: PathBuf, before: Option<String>, after: Vec<u8> },
+    /// `mode` is set when the permissions change too.
+    Put { path: PathBuf, before: Option<String>, after: Vec<u8>, mode: Option<u32> },
+    Many(Vec<Change>),
     Move { from: PathBuf, to: PathBuf },
     Delete { path: PathBuf, before: String },
     /// Moved into the backups, where it is kept like any other backup.
@@ -53,6 +56,9 @@ pub enum Undo {
     RestoreFolder { path: PathBuf, backup: PathBuf },
     /// Remove folders that were created, deepest first, unless something is in them.
     RemoveFolders { made: Vec<PathBuf> },
+    /// Reversed from last to first.
+    Many { steps: Vec<Undo> },
+    Commits { project: PathBuf, commits: Committed },
     /// Put a sound setting back. For the default device, `device` is the earlier one.
     Audio { device: String, change: AudioChange },
     ForgetAgain { id: i64 },
@@ -188,8 +194,57 @@ impl Files {
                 };
                 Prepared { preview, change: Change::Delete { path: path.clone(), before: hash(&data) } }
             }
+            Action::Apply { changes, .. } => self.many(changes)?,
             _ => return Ok(None),
         }))
+    }
+
+    /// All the changes of one command, shown together.
+    fn many(&self, changes: &[crate::command::FileChange]) -> Result<Prepared> {
+        let (mut all, mut preview) = (Vec::new(), String::new());
+        for c in changes {
+            let (path, name) = (&c.path, show(&self.home, &c.path));
+            let old = match fs::symlink_metadata(path) {
+                Ok(m) if m.is_file() => Some((fs::read(path)?, m.permissions().mode() & 0o7777)),
+                Ok(m) if m.is_dir() && c.after == After::Folder => continue,
+                Ok(_) => bail!("{name} is not a regular file"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            match &c.after {
+                After::Folder => {
+                    preview.push_str(&format!("diff {name}\nNew folder\n"));
+                    all.push(Change::MakeFolder { path: path.clone() });
+                }
+                After::Gone => {
+                    let Some((data, _)) = old else { continue };
+                    preview.push_str(&format!("diff {name}\n{}", compare(&name, Some(&data), None)));
+                    all.push(Change::Delete { path: path.clone(), before: hash(&data) });
+                }
+                After::File { data, executable } => {
+                    let had = old.as_ref().map(|(_, mode)| *mode);
+                    let mode = match had {
+                        Some(m) if *executable != (m & 0o100 != 0) => Some(if *executable { m | 0o111 } else { m & !0o111 }),
+                        None if *executable => Some(0o755),
+                        _ => None,
+                    };
+                    if mode.is_none() && old.as_ref().is_some_and(|(o, _)| o == data) {
+                        continue;
+                    }
+                    let note = match mode {
+                        Some(_) if *executable => "It can be run as a program.\n",
+                        Some(_) => "It can no longer be run as a program.\n",
+                        None => "",
+                    };
+                    preview.push_str(&format!("diff {name}\n{note}{}", compare(&name, old.as_ref().map(|(o, _)| &o[..]), Some(data))));
+                    all.push(Change::Put { path: path.clone(), before: old.map(|(o, _)| hash(&o)), after: data.clone(), mode });
+                }
+            }
+        }
+        if all.is_empty() {
+            bail!("the files already are as the command wants them");
+        }
+        Ok(Prepared { preview, change: Change::Many(all) })
     }
 
     fn text(&self, path: &Path) -> Result<Option<String>> {
@@ -213,24 +268,32 @@ impl Files {
             None => diff("/dev/null", "", &after, &name),
         };
         let before = before.map(|b| hash(b.as_bytes()));
-        Ok(Prepared { preview, change: Change::Put { path: path.to_owned(), before, after: after.into_bytes() } })
+        Ok(Prepared { preview, change: Change::Put { path: path.to_owned(), before, after: after.into_bytes(), mode: None } })
     }
 
     /// Back up what a change will replace. The result must be saved before calling [`Files::apply`].
     pub fn back_up(&self, prepared: &Prepared, id: i64) -> Result<Undo> {
+        self.back_up_to(&prepared.change, &self.backups.join(id.to_string()))
+    }
+
+    fn back_up_to(&self, change: &Change, to: &Path) -> Result<Undo> {
+        let folder = to.parent().context("no backup folder")?;
+        let private = || -> Result<()> {
+            fs::create_dir_all(folder)?;
+            Ok(fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?)
+        };
         let save = |path: &Path| -> Result<(Option<PathBuf>, u32)> {
             let mode = fs::metadata(path)?.permissions().mode() & 0o7777;
-            fs::create_dir_all(&self.backups)?;
-            fs::set_permissions(&self.backups, fs::Permissions::from_mode(0o700))?;
-            let to = self.backups.join(id.to_string());
-            let mut f = tempfile_in(&self.backups, 0o600)?;
+            private()?;
+            let mut f = tempfile_in(folder, 0o600)?;
             f.1.write_all(&fs::read(path)?)?;
             f.1.sync_all()?;
-            fs::rename(&f.0, &to)?;
-            Ok((Some(to), mode))
+            fs::rename(&f.0, to)?;
+            Ok((Some(to.to_owned()), mode))
         };
-        Ok(match &prepared.change {
-            Change::Put { path, before, after } => {
+        Ok(match change {
+            Change::Many(all) => Undo::Many { steps: all.iter().enumerate().map(|(n, c)| self.back_up_to(c, &to.join(n.to_string()))).collect::<Result<_>>()? },
+            Change::Put { path, before, after, .. } => {
                 let (backup, mode) = if before.is_some() { save(path)? } else { (None, 0) };
                 Undo::Restore { path: path.clone(), backup, mode, now: Some(hash(after)), made_dirs: missing_parents(path) }
             }
@@ -239,9 +302,8 @@ impl Files {
                 Undo::Restore { path: path.clone(), backup, mode, now: None, made_dirs: vec![] }
             }
             Change::DeleteFolder { path } => {
-                fs::create_dir_all(&self.backups)?;
-                fs::set_permissions(&self.backups, fs::Permissions::from_mode(0o700))?;
-                Undo::RestoreFolder { path: path.clone(), backup: self.backups.join(id.to_string()) }
+                private()?;
+                Undo::RestoreFolder { path: path.clone(), backup: to.to_owned() }
             }
             Change::MakeFolder { path } => Undo::RemoveFolders { made: std::iter::once(path.clone()).chain(missing_parents(path)).collect() },
             Change::Move { from, to } => Undo::MoveBack { from: to.clone(), to: from.clone(), made_dirs: missing_parents(to) },
@@ -250,7 +312,34 @@ impl Files {
 
     /// Make the change, unless the files are no longer what the user was shown. `id` is the one given to [`Files::back_up`].
     pub fn apply(&self, prepared: Prepared, id: i64) -> Result<(), ApplyError> {
-        match prepared.change {
+        if let Change::Many(all) = prepared.change {
+            // All or nothing, as far as that can be known beforehand.
+            for c in &all {
+                self.as_shown(c)?;
+            }
+            for c in all {
+                self.apply_one(c, id)?;
+            }
+            return Ok(());
+        }
+        self.apply_one(prepared.change, id)
+    }
+
+    /// Whether the file is still what the diff was made against.
+    fn as_shown(&self, change: &Change) -> Result<(), ApplyError> {
+        let (path, before) = match change {
+            Change::Put { path, before, .. } => (path, before.clone()),
+            Change::Delete { path, before } => (path, Some(before.clone())),
+            _ => return Ok(()),
+        };
+        self.still_allowed(path)?;
+        if hash_file(path)? != before { Err(ApplyError::Changed) } else { Ok(()) }
+    }
+
+    fn apply_one(&self, change: Change, id: i64) -> Result<(), ApplyError> {
+        self.as_shown(&change)?;
+        match change {
+            Change::Many(_) => Err(ApplyError::Failed(anyhow::anyhow!("changes cannot be nested"))),
             Change::MakeFolder { path } => {
                 self.still_allowed(&path)?;
                 Ok(fs::create_dir_all(&path)?)
@@ -259,13 +348,10 @@ impl Files {
                 self.still_allowed(&path)?;
                 Ok(rename_new(&path, &self.backups.join(id.to_string())).with_context(|| format!("{} could not be moved to the backups", show(&self.home, &path)))?)
             }
-            Change::Put { path, before, after } => {
-                self.still_allowed(&path)?;
-                if hash_file(&path)? != before {
-                    return Err(ApplyError::Changed);
-                }
+            Change::Put { path, before, after, mode } => {
                 fs::create_dir_all(path.parent().context("no parent folder")?)?;
-                let mode = before.is_some().then(|| fs::metadata(&path)).transpose()?.map(|m| m.permissions().mode() & 0o7777);
+                let old = before.is_some().then(|| fs::metadata(&path)).transpose()?.map(|m| m.permissions().mode() & 0o7777);
+                let mode = mode.or(old);
                 Ok(put_file(&path, &after, mode, before.is_none())?)
             }
             Change::Move { from, to } => {
@@ -274,13 +360,7 @@ impl Files {
                 fs::create_dir_all(to.parent().context("no parent folder")?)?;
                 Ok(rename_new(&from, &to)?)
             }
-            Change::Delete { path, before } => {
-                self.still_allowed(&path)?;
-                if hash_file(&path)? != Some(before) {
-                    return Err(ApplyError::Changed);
-                }
-                Ok(fs::remove_file(&path)?)
-            }
+            Change::Delete { path, .. } => Ok(fs::remove_file(&path)?),
         }
     }
 
@@ -296,6 +376,17 @@ impl Files {
     pub fn undo(&self, undo: &Undo) -> Result<()> {
         let changed = |p: &Path| anyhow::anyhow!("{} has changed since, so it was left alone", show(&self.home, p));
         let made = match undo {
+            Undo::Many { steps } => {
+                // Look before touching anything, so that it is not left half undone.
+                for u in steps {
+                    if let Undo::Restore { path, now, .. } = u
+                        && hash_file(path)? != *now
+                    {
+                        return Err(changed(path));
+                    }
+                }
+                return steps.iter().rev().try_for_each(|u| self.undo(u));
+            }
             Undo::Restore { path, backup, mode, now, made_dirs } => {
                 self.still_allowed(path)?;
                 if hash_file(path)? != *now {
@@ -351,6 +442,24 @@ impl Files {
             let backup = self.backups.join(id.to_string());
             let _ = if backup.is_dir() { fs::remove_dir_all(backup) } else { fs::remove_file(backup) };
         }
+    }
+}
+
+/// The diff between two versions of a file, or a sentence if it is not text.
+fn compare(name: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> String {
+    let text = |d: Option<&[u8]>| d.map_or(Some(String::new()), |d| String::from_utf8(d.to_vec()).ok().filter(|t| !t.contains('\0')));
+    match (text(before), text(after)) {
+        (Some(b), Some(a)) if a != b => diff(if before.is_some() { name } else { "/dev/null" }, &b, &a, if after.is_some() { name } else { "/dev/null" }),
+        (Some(_), Some(_)) => match (before, after) {
+            (None, _) => "New, empty file.\n".into(),
+            (_, None) => "Deleted. It was empty.\n".into(),
+            _ => String::new(),
+        },
+        _ => match (before, after) {
+            (_, None) => "Deleted. It is not a text file.\n".into(),
+            (None, Some(a)) => format!("New file of {} KB. It is not text.\n", a.len().div_ceil(1024)),
+            (Some(b), Some(a)) => format!("Changed from {} KB to {} KB. It is not text.\n", b.len().div_ceil(1024), a.len().div_ceil(1024)),
+        },
     }
 }
 
@@ -521,6 +630,31 @@ mod tests {
         let empty = change(&f, &Action::MakeFolder { path: at("a/b") }, 4);
         f.undo(&empty).unwrap();
         assert!(!at("a").exists());
+    }
+
+    #[test]
+    fn many_changes_are_shown_made_and_undone_together() {
+        let (_t, f) = setup();
+        let at = |p: &str| f.home.join(p);
+        fs::write(at("gone.txt"), "bye\n").unwrap();
+        let put = |p: &str, d: &[u8], executable| crate::command::FileChange { path: at(p), after: After::File { data: d.to_vec(), executable } };
+        let gone = crate::command::FileChange { path: at("gone.txt"), after: After::Gone };
+        let a = Action::Apply { command: "x".into(), changes: vec![gone, put("a.rs", b"one\n2\n", true), put("new/b.sh", b"hi\n", true), put("new/c.bin", &[0, 1], false)] };
+        let p = f.prepare(&a).unwrap().unwrap();
+        for part in ["diff ~/gone.txt\n--- ~/gone.txt\n+++ /dev/null", "-two\n+2", "It can be run as a program.\n--- /dev/null", "It is not text"] {
+            assert!(p.preview.contains(part), "{part}: {}", p.preview);
+        }
+        // One file that changed meanwhile stops them all.
+        fs::write(at("new-c"), "").unwrap();
+        fs::write(at("a.rs"), "mine\n").unwrap();
+        assert!(matches!(f.apply(p, 1), Err(ApplyError::Changed)));
+        assert!(at("gone.txt").exists() && !at("new").exists());
+        fs::write(at("a.rs"), "one\ntwo\n").unwrap();
+        let u = change(&f, &a, 1);
+        assert!(!at("gone.txt").exists() && fs::metadata(at("new/b.sh")).unwrap().permissions().mode() & 0o111 != 0);
+        f.undo(&u).unwrap();
+        assert!(!at("new").exists());
+        assert_eq!((fs::read_to_string(at("a.rs")).unwrap().as_str(), fs::read_to_string(at("gone.txt")).unwrap().as_str()), ("one\ntwo\n", "bye\n"));
     }
 
     #[test]

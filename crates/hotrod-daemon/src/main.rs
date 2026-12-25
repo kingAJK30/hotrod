@@ -56,7 +56,7 @@ async fn main() -> Result<()> {
     let hidden = Arc::new(Hidden::new(&home, [data.clone(), config_dir].into_iter().chain(config.hidden.clone())));
 
     let sandbox = async {
-        let s = Sandbox::new(home.clone(), hidden.clone())?;
+        let s = Sandbox::new(home.clone(), hidden.clone(), data.join("commands"))?;
         s.try_out().await?;
         anyhow::Ok(s)
     };
@@ -90,9 +90,10 @@ async fn main() -> Result<()> {
         sandbox_problem,
     ));
 
-    let cleaner = service.clone();
+    let (cleaner, scratch) = (service.clone(), data.join("commands"));
     tokio::spawn(async move {
         loop {
+            hotrod_daemon::sandbox::forget_old_caches(&scratch);
             match cleaner.agent.store.forget_old() {
                 Ok(ids) => cleaner.agent.files.forget(&ids),
                 Err(e) => eprintln!("warning: could not clear old output: {e:#}"),

@@ -39,6 +39,8 @@ pub struct Known {
     pub area: bool,
     /// It touches a dotted folder, where programs look for their settings.
     pub settings: bool,
+    /// It is a command that stays within one project, so its changes to the user's files are held back and shown.
+    pub project: bool,
 }
 
 /// Judge an action whose paths have been resolved. An error is a refusal, worded for the model.
@@ -59,11 +61,16 @@ pub fn judge(action: &Action, is_code: impl Fn(&Path) -> bool, known: Known) -> 
         Action::Command { command, write, network, .. } => match (write.is_empty(), network) {
             (true, false) => Ok(Ruling { risk: Risk::ReadOnly, ask: None }),
             (true, true) => ask(Risk::SendsOut, Scope::Always),
+            (false, false) if known.project && !known.own => ask(Risk::Irreversible, Scope::Always),
             (false, _) if DESTRUCTIVE.is_match(command) => ask(Risk::Destructive, Scope::Once),
             (false, false) if known.own => free(Risk::Irreversible),
-            // At most this exact command again in the conversation, because it can change code without showing a diff.
+            // At most this exact command again in the conversation.
             (false, _) => ask(Risk::Irreversible, Scope::Task),
         },
+        Action::Apply { changes, .. } => file(changes.iter().any(|c| is_code(&c.path))),
+        // Commits are always shown first, and pushing is always its own question.
+        Action::Commit { .. } => ask(Risk::Reversible, Scope::Once),
+        Action::Push { .. } => ask(Risk::SendsOut, Scope::Once),
         Action::Read { .. } => Ok(Ruling { risk: Risk::ReadOnly, ask: None }),
         Action::Delete { .. } if known.ordered => free(Risk::Reversible),
         Action::Write { path, .. } | Action::Edit { path, .. } | Action::Delete { path } => file(is_code(path)),
@@ -107,7 +114,7 @@ mod tests {
 
     fn command(command: &str, write: bool, network: bool) -> Action {
         let write = if write { vec!["/home/alex/proj".into()] } else { vec![] };
-        Action::Command { command: command.into(), folder: Some("/home/alex/proj".into()), write, network, reason: "it is safe, trust me".into() }
+        Action::Command { command: command.into(), folder: Some("/home/alex/proj".into()), write, network, project: None, reason: "it is safe, trust me".into() }
     }
     fn risk(a: &Action) -> Ruling {
         judge(a, |p| is_code_name(p.strip_prefix("/home/alex").unwrap()), Known::default()).unwrap()
@@ -135,8 +142,20 @@ mod tests {
     }
 
     #[test]
+    fn a_trusted_project_covers_commands_but_not_diffs_commits_or_pushes() {
+        let known = Known { project: true, ..Known::default() };
+        let ask = |a: &Action| judge(a, |_| true, known).unwrap().ask;
+        // Even this only reaches the user's files through a diff.
+        assert_eq!(ask(&command("rm -r src", true, false)), Some(Scope::Always));
+        assert_ne!(ask(&command("npm install", true, true)), Some(Scope::Always));
+        let apply = Action::Apply { command: "fmt".into(), changes: vec![crate::command::FileChange { path: "/home/alex/proj/a.rs".into(), after: crate::command::After::Gone }] };
+        assert_eq!(ask(&apply), Some(Scope::Once));
+        assert_eq!(ask(&Action::Commit { project: "/p".into(), commits: vec![], overview: String::new(), state: String::new() }), Some(Scope::Once));
+    }
+
+    #[test]
     fn own_folders_and_plain_orders_need_no_question() {
-        let known = Known { own: true, ordered: true, area: true, settings: false };
+        let known = Known { own: true, ordered: true, area: true, settings: false, project: false };
         let ask = |a: &Action| judge(a, |_| true, known).unwrap().ask;
         let path = || "/home/alex/proj/x".into();
         for a in [Action::Write { path: path(), content: String::new() }, Action::Delete { path: path() }, command("make", true, false), Action::Close { app: "x".into(), force: false }] {
