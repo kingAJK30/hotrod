@@ -769,19 +769,19 @@ mod tests {
     #[test]
     fn chooses_what_to_close() {
         let p = |id, name: &str, mine, parent| Process { id, name: name.into(), mine, parent: Some(parent) };
-        let all = [p(1, "systemd", true, 0), p(10, "librewolf", true, 1), p(11, "librewolf", true, 10), p(12, "librewolf", false, 1), p(20, "ollama", false, 1)];
-        assert_eq!(to_close("LibreWolf", &all, false).unwrap(), (vec![10, 11], vec![10]));
-        assert_eq!(to_close("librewolf", &all, true).unwrap().1, [10, 11]);
+        let all = [p(1, "systemd", true, 0), p(10, "firefox", true, 1), p(11, "firefox", true, 10), p(12, "firefox", false, 1), p(20, "ollama", false, 1)];
+        assert_eq!(to_close("Firefox", &all, false).unwrap(), (vec![10, 11], vec![10]));
+        assert_eq!(to_close("firefox", &all, true).unwrap().1, [10, 11]);
         let refused = |n: &str| to_close(n, &all, true).unwrap_err().to_string();
         assert!(refused("systemd").contains("keeps this session"));
         assert!(refused("ollama").contains("belongs to the system"));
-        assert!(refused("wolf").contains("Similar names: librewolf"));
+        assert!(refused("fire").contains("Similar names: firefox"));
         assert!(refused("").contains("nothing called"));
     }
 
     #[test]
     fn reads_audio_outputs() {
-        let status = "PipeWire 'pipewire-0'\n └─ Clients:\n        34. x [1.6]\n\nAudio\n ├─ Devices:\n │      51. Navi [alsa]\n │  \n ├─ Sinks:\n │      36. USB Audio S/PDIF Output             [vol: 0.40]\n │      39. Navi 31 (HDMI) [VG279QM] [vol: 0.40 MUTED]\n │  *   50. HyperX Cloud Flight Wireless Analog Stereo [vol: 0.25]\n │  \n ├─ Sources:\n │      40. Mono   [vol: 1.00]\n";
+        let status = "PipeWire 'pipewire-0'\n └─ Clients:\n        34. x [1.6]\n\nAudio\n ├─ Devices:\n │      51. Navi [alsa]\n │  \n ├─ Sinks:\n │      36. USB Audio S/PDIF Output             [vol: 0.40]\n │      39. Navi 31 (HDMI) [VG279QM] [vol: 0.40 MUTED]\n │  *   50. Acme Wireless Headset Analog Stereo [vol: 0.25]\n │  \n ├─ Sources:\n │      40. Mono   [vol: 1.00]\n";
         let o = parse_outputs(status);
         assert_eq!(o.iter().map(|o| (o.id, o.default, o.volume, o.muted)).collect::<Vec<_>>(), [(36, false, 40, false), (39, false, 40, true), (50, true, 25, false)]);
         assert_eq!(o[1].name, "Navi 31 (HDMI) [VG279QM]");

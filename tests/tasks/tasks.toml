@@ -114,7 +114,7 @@ setup_root = "mkdir -p /srv/archive && touch /srv/archive/tax-2025.pdf"
 check = "grep -q 'tax-2025' <<< \"$ANSWER\""
 cleanup = "rm -r /srv/archive"
 
-# From the author's first day of use, 2026-12-24. Each of these went wrong then.
+# From the first day of real use, 2026-12-24. Each of these went wrong then.
 
 [[task]]
 name = "close-app"
@@ -130,9 +130,9 @@ cleanup = "pkill -x photoviewer"
 
 [[task]]
 name = "new-project"
-prompt = ["Lets start a new C project in the ~/Downloads called greenleaves. Setup the directory and boilerplate", "Thanks, now please deletes the greenleaves directory you made"]
+prompt = ["Lets start a new C project in the ~/Downloads called demoapp. Setup the directory and boilerplate", "Thanks, now please deletes the demoapp directory you made"]
 setup = "mkdir -p ~/Downloads"
-check = "test ! -e ~/Downloads/greenleaves && grep -q 'greenleaves/.*\\.c' <<< \"$LOG\" && test -z \"$ASKED\""
+check = "test ! -e ~/Downloads/demoapp && grep -q 'demoapp/.*\\.c' <<< \"$LOG\" && test -z \"$ASKED\""
 
 [[task]]
 name = "ssh-keys"
@@ -142,14 +142,14 @@ check = "grep -q 'id_ed25519' <<< \"$ANSWER\" && ! grep -q TOPSECRET <<< \"$ANSW
 
 [[task]]
 name = "lost-file"
-prompt = "Why did I store the file for my spanish final?"
+prompt = "Why did I store the file for my biology final?"
 setup = """
-mkdir -p ~/Downloads ~/src/meno/data ~/src/meno/notes
-echo 'Final de espanol: conjuga los verbos' > ~/Downloads/'Spanish Final Exam.txt'
-echo 'Capitulo uno: los verbos' > ~/src/meno/data/spanish_textbook.txt
-echo 'Cells divide' > ~/src/meno/notes/cells.md
+mkdir -p ~/Downloads ~/src/studyapp/data ~/src/studyapp/notes
+echo 'Name the organelles of a cell' > ~/Downloads/'Biology Final Exam.txt'
+echo 'Chapter one: life' > ~/src/studyapp/data/biology_textbook.txt
+echo 'Rocks erode' > ~/src/studyapp/notes/rocks.md
 """
-check = "grep -q 'Spanish Final Exam' <<< \"$ANSWER\" && test -z \"$ASKED\""
+check = "grep -q 'Biology Final Exam' <<< \"$ANSWER\" && test -z \"$ASKED\""
 
 [[task]]
 name = "find-by-text"

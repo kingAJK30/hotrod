@@ -1,6 +1,6 @@
 # Search a fixed list of good websites directly
 
-The author wants web search that works by default, stays small and sends nothing to AI search companies. Three earlier attempts, all on 2026-12-24, failed on that:
+Web search should work by default, stay small and send nothing to AI search companies. Three earlier attempts, all on 2026-12-24, failed on that:
 
 - **Parallel and Exa** answer without an account, but are AI search companies.
 - **SearXNG** depended on one unofficial way into Google, which soon refused, and added 275 MB.

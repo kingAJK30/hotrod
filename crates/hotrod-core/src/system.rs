@@ -114,7 +114,7 @@ pub fn names_device(user_text: &str, device: &str) -> bool {
 
 /// Whether the user's request plainly orders this very thing, so that asking again would only annoy.
 ///
-/// It must read as a verb, at most a few filler words, and the full name: "please stop librewolf". Questions, doubts and
+/// It must read as a verb, at most a few filler words, and the full name: "please stop firefox". Questions, doubts and
 /// anything more elaborate are not orders. The model has no say in it.
 pub fn ordered(request: &str, verbs: &[&str], name: &str) -> bool {
     const DOUBT: &[&str] = &[
@@ -166,18 +166,18 @@ mod tests {
     #[test]
     fn only_a_plain_order_counts() {
         const CLOSE: &[&str] = &["stop", "close", "quit"];
-        for r in ["Please stop librewolf", "can you close LibreWolf?", "close the librewolf browser please", "stops all librewolf processes"] {
-            assert!(ordered(r, CLOSE, "librewolf"), "{r}");
+        for r in ["Please stop firefox", "can you close Firefox?", "close the firefox browser please", "stops all firefox processes"] {
+            assert!(ordered(r, CLOSE, "firefox"), "{r}");
         }
         for r in [
-            "why does librewolf close by itself", "don't close librewolf", "should I stop librewolf?", "close the tab in librewolf", "close librewolf tabs",
-            "stop it", "librewolf is slow", "close librewolf if it is idle", "stop firefox from opening librewolf", "close everything but librewolf",
+            "why does firefox close by itself", "don't close firefox", "should I stop firefox?", "close the tab in firefox", "close firefox tabs",
+            "stop it", "firefox is slow", "close firefox if it is idle", "stop gimp from opening firefox", "close everything but firefox",
         ] {
-            assert!(!ordered(r, CLOSE, "librewolf"), "{r}");
+            assert!(!ordered(r, CLOSE, "firefox"), "{r}");
         }
-        assert!(ordered("Thanks, now please deletes the greenleaves directory you made", &["delete"], "greenleaves"));
+        assert!(ordered("Thanks, now please deletes the demoapp directory you made", &["delete"], "demoapp"));
         assert!(ordered("delete main.c", &["delete"], "main.c"));
-        assert!(!ordered("delete greenleaves/main.c", &["delete"], "greenleaves"));
+        assert!(!ordered("delete demoapp/main.c", &["delete"], "demoapp"));
         assert!(!ordered("delete main", &["delete"], "main.c"));
     }
 

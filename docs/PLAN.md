@@ -4,7 +4,7 @@ Agreed 2026-12-23. Terms in **bold** are defined in [GLOSSARY.md](../GLOSSARY.md
 
 ## What Hotrod is
 
-A local-first AI desktop agent for Linux that works like an intern for your computer. You ask in plain language and it does the work, asking first when an action is risky. It is built for its author's machine (NixOS, sway, 24 GB AMD GPU) but is open source and general enough for others on any Wayland desktop.
+A local-first AI desktop agent for Linux that works like an intern for your computer. You ask in plain language and it does the work, asking first when an action is risky. It is open source and meant for any Wayland desktop, with NixOS and sway tested first.
 
 Natural language is the main way to use it, including for approvals and settings.
 
@@ -26,7 +26,7 @@ A terminal client only: `hotrod "why is my audio broken"` for one-offs, and plai
 ### Done when
 
 - It passes at least 80% of a fixed list of about 30 tasks, and
-- its author has used it daily for two weeks.
+- it has been used daily for two weeks.
 
 ### Not in v1
 
@@ -123,13 +123,13 @@ The Rust workspace and Nix flake, the API, the agent loop, the sandboxed shell, 
 
 ### M2: Diagnosis and the task list
 
-**Built 2026-12-24, except for the author's own tasks.** See [ADR 11](adr/0011-root-through-systemd.md). The 11 starter tasks in `tests/tasks` passed 55 of 55 runs, but only after Hotrod was tuned on them, so they say little about new ones. The author's first day of use added five more. The rest of the real list is still to be collected.
+**Built 2026-12-24, except for tasks from daily use.** See [ADR 11](adr/0011-root-through-systemd.md). The 11 starter tasks in `tests/tasks` passed 55 of 55 runs, but only after Hotrod was tuned on them, so they say little about new ones. The first day of real use added five more. The rest of the real list is still to be collected.
 
 - **Web search** asks a fixed list of good websites directly, see [ADR 14](adr/0014-a-list-of-websites.md).
 - **Sound:** Hotrod switches by itself only to a device the user's own words name, and asks about any other.
 - **The sandbox can mislead:** places it cannot see look missing. The shell refuses to answer about those and points to a tool that can.
 
-Probes for processes, services, logs and audio; root through polkit; web lookup with approval; memory. The automated task list starts here, in NixOS test VMs that call the model on the host, since they have no GPU. The author picks the tasks from real life.
+Probes for processes, services, logs and audio; root through polkit; web lookup with approval; memory. The automated task list starts here, in NixOS test VMs that call the model on the host, since they have no GPU. Tasks are picked from real life.
 
 ### M3: Tests, fixes and commits
 

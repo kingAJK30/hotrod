@@ -1274,7 +1274,7 @@ mod tests {
             assert!(!writes(c), "{c}");
         }
         let home = Path::new("/home/alex");
-        for c in ["find ~ -maxdepth 3 -iname '*spanish*'", "grep -ri 'final' ~ 2>/dev/null", "find . -name x", "cd ~; rg x /home/alex"] {
+        for c in ["find ~ -maxdepth 3 -iname '*biology*'", "grep -ri 'final' ~ 2>/dev/null", "find . -name x", "cd ~; rg x /home/alex"] {
             assert!(searches_home(c, home, true), "{c}");
         }
         for c in ["find ~/proj -name x", "grep x ~/a.txt", "find ~ -size +1G", "ls ~", "grep -r x proj"] {

@@ -45,7 +45,7 @@ If the model server is on another computer, your requests and any files Hotrod r
 - Commits are shown before they are made, and `hotrod undo` takes them back until they are pushed. Pushing always asks, and never forces.
 - Keys, password stores, browser profiles and files such as `.env` are hidden from it.
 - Code and config changes show the exact diff and wait for your yes. An unclear reply is never a yes. "Yes for this conversation" or "always" covers the whole project folder; `hotrod rules` lists and removes what you allowed.
-- It does not ask about what you just ordered by name ("close librewolf"), or about files it made itself in this conversation.
+- It does not ask about what you just ordered by name ("close firefox"), or about files it made itself in this conversation.
 - The text index holds copies of your documents' text, in `~/.local/share/hotrod`, readable only by you.
 - Root commands need your yes and then your password, every time. They run outside the sandbox, and stopping the task does not stop them.
 - To look something up, Hotrod asks a fixed list of websites directly, such as Wikipedia, the Arch Wiki, Stack Overflow and BBC News, with no search company in between. The list is in [sites.rs](crates/hotrod-daemon/src/sites.rs). It shows the words and the sites first; "always" covers the whole list.

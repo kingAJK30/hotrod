@@ -593,14 +593,14 @@ async fn a_new_project_is_made_and_deleted_without_a_question() {
     let h = hotrod().await;
     let write = |p: &str, t: &str| call("write_file", json!({ "path": p, "content": t }));
     h.script([
-        call("shell", json!({ "command": "mkdir -p ~/Downloads/greenleaves" })),
-        call("run_as_root", json!({ "command": format!("mkdir -p {}/Downloads/greenleaves", h.home.display()), "reason": "" })),
-        call("make_folder", json!({ "path": "~/Downloads/greenleaves" })),
-        write("~/Downloads/greenleaves/main.c", "int main() {}\n"),
-        write("~/Downloads/greenleaves/Makefile", "all:\n\ttouch built\n"),
-        call("run_command", json!({ "command": "echo ok | cat && touch built", "folder": "~/Downloads/greenleaves", "write": ["~/Downloads/greenleaves"], "reason": "" })),
+        call("shell", json!({ "command": "mkdir -p ~/Downloads/demoapp" })),
+        call("run_as_root", json!({ "command": format!("mkdir -p {}/Downloads/demoapp", h.home.display()), "reason": "" })),
+        call("make_folder", json!({ "path": "~/Downloads/demoapp" })),
+        write("~/Downloads/demoapp/main.c", "int main() {}\n"),
+        write("~/Downloads/demoapp/Makefile", "all:\n\ttouch built\n"),
+        call("run_command", json!({ "command": "echo ok | cat && touch built", "folder": "~/Downloads/demoapp", "write": ["~/Downloads/demoapp"], "reason": "" })),
     ]);
-    let mut t = h.start("Start a new C project in ~/Downloads called greenleaves").await;
+    let mut t = h.start("Start a new C project in ~/Downloads called demoapp").await;
     let mut diffs = Vec::new();
     let (mut failed, conversation) = (0, t.conversation);
     loop {
@@ -618,7 +618,7 @@ async fn a_new_project_is_made_and_deleted_without_a_question() {
         let results = h.model.results.lock().unwrap();
         assert!(results[0].contains("make_folder") && results[1].contains("root is not needed"), "{results:?}");
     }
-    assert!(h.system.done.lock().unwrap().is_empty() && h.home.join("Downloads/greenleaves/built").exists());
+    assert!(h.system.done.lock().unwrap().is_empty() && h.home.join("Downloads/demoapp/built").exists());
 
     // The user's own file is still a question, also in the same conversation.
     h.script([edit()]);
@@ -627,13 +627,13 @@ async fn a_new_project_is_made_and_deleted_without_a_question() {
     h.reply(&t, &q, "no").await;
     t.finish().await;
 
-    h.script([call("delete_file", json!({ "path": "~/Downloads/greenleaves" }))]);
-    h.go_on("now please deletes the greenleaves directory you made", Some(conversation)).await.finish().await;
-    assert!(!h.home.join("Downloads/greenleaves").exists());
+    h.script([call("delete_file", json!({ "path": "~/Downloads/demoapp" }))]);
+    h.go_on("now please deletes the demoapp directory you made", Some(conversation)).await.finish().await;
+    assert!(!h.home.join("Downloads/demoapp").exists());
     assert_eq!(h.undo().await, 200);
-    assert_eq!(h.text("Downloads/greenleaves/main.c"), "int main() {}\n");
+    assert_eq!(h.text("Downloads/demoapp/main.c"), "int main() {}\n");
     // Another conversation did not make it.
-    h.script([call("write_file", json!({ "path": "~/Downloads/greenleaves/main.c", "content": "x" }))]);
+    h.script([call("write_file", json!({ "path": "~/Downloads/demoapp/main.c", "content": "x" }))]);
     h.start("x").await.question().await;
 }
 
@@ -672,16 +672,16 @@ async fn a_yes_for_a_folder_covers_its_files_and_nothing_else() {
 async fn closes_what_the_user_said_and_admits_failure() {
     let h = hotrod().await;
     let close = |n: &str| call("close_app", json!({ "name": n }));
-    h.script([call("shell", json!({ "command": "pkill librewolf" })), close("librewolf")]);
-    h.start("Please stop librewolf").await.finish().await;
+    h.script([call("shell", json!({ "command": "pkill firefox" })), close("firefox")]);
+    h.start("Please stop firefox").await.finish().await;
     assert!(h.model.results.lock().unwrap()[0].contains("close_app"));
     assert!(h.last_result().contains("did not work"));
     h.script([close("gimp")]);
-    let mut t = h.start("Please stop librewolf").await;
+    let mut t = h.start("Please stop firefox").await;
     let q = t.question().await;
     h.reply(&t, &q, "no").await;
     t.finish().await;
-    assert_eq!(*h.system.done.lock().unwrap(), ["close librewolf false"]);
+    assert_eq!(*h.system.done.lock().unwrap(), ["close firefox false"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

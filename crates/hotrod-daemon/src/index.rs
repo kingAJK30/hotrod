@@ -319,13 +319,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap().join("home");
         for (f, text) in [
-            ("Downloads/Spanish Final Exam.txt", "Conjuga los verbos"),
-            ("src/meno/data/spanish_textbook.txt", "a textbook"),
+            ("Downloads/Biology Final Exam.txt", "Name the organelles"),
+            ("src/studyapp/data/biology_textbook.txt", "a textbook"),
             ("notes/trip.md", "Flight to Málaga, password=hunter2hunter2"),
             ("notes/scan.pdf", "%PDF"),
-            ("proj/node_modules/x/spanish.md", "clutter"),
-            ("proj/.env", "spanish secret"),
-            (".ssh/id_ed25519", "spanish secret"),
+            ("proj/node_modules/x/biology.md", "clutter"),
+            ("proj/.env", "biology secret"),
+            (".ssh/id_ed25519", "biology secret"),
         ] {
             std::fs::create_dir_all(home.join(f).parent().unwrap()).unwrap();
             std::fs::write(home.join(f), text).unwrap();
@@ -343,10 +343,10 @@ mod tests {
         let (_t, i) = setup();
         assert!(find(&i, &["x"]).await.contains("still being built"));
         i.update(true).await.unwrap();
-        let out = find(&i, &["spanish", "final"]).await;
-        assert!(out.lines().nth(1).unwrap().starts_with("~/Downloads/Spanish Final Exam.txt"), "{out}");
-        assert!(out.contains("spanish_textbook") && !out.contains("node_modules") && !out.contains(".env") && !out.contains("still being built"), "{out}");
-        assert!(find(&i, &["conjuga"]).await.contains("Spanish Final Exam.txt"));
+        let out = find(&i, &["biology", "final"]).await;
+        assert!(out.lines().nth(1).unwrap().starts_with("~/Downloads/Biology Final Exam.txt"), "{out}");
+        assert!(out.contains("biology_textbook") && !out.contains("node_modules") && !out.contains(".env") && !out.contains("still being built"), "{out}");
+        assert!(find(&i, &["organelles"]).await.contains("Biology Final Exam.txt"));
         assert!(find(&i, &["malaga"]).await.contains("trip.md"), "accents do not matter");
         assert!(!find(&i, &["flight"]).await.contains("hunter2"));
         assert!(find(&i, &["valencia"]).await.contains("scan.pdf"));
@@ -361,11 +361,11 @@ mod tests {
         i.update(true).await.unwrap();
         std::fs::write(i.home.join("notes/trip.md"), "Now it is Lisbon instead").unwrap();
         std::fs::write(i.home.join("notes/new.txt"), "Porto").unwrap();
-        std::fs::remove_file(i.home.join("Downloads/Spanish Final Exam.txt")).unwrap();
+        std::fs::remove_file(i.home.join("Downloads/Biology Final Exam.txt")).unwrap();
         assert!(find(&i, &["lisbon"]).await.contains("trip.md"));
         assert!(!find(&i, &["flight"]).await.contains("trip.md"));
         assert!(find(&i, &["porto"]).await.contains("new.txt"));
-        assert!(!find(&i, &["conjuga"]).await.contains("Exam"));
+        assert!(!find(&i, &["organelles"]).await.contains("Exam"));
         assert!(i.find(&[], None, Some(1)).await.unwrap().contains("new.txt"));
         assert!(!i.find(&["porto".into()], Some(&i.home.join("src")), None).await.unwrap().contains("new.txt"));
     }
