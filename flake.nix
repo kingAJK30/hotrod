@@ -39,6 +39,7 @@
 
       checks = each (pkgs: {
         password = import ./tests/vm/password.nix { inherit pkgs; hotrod = self.packages.${pkgs.stdenv.hostPlatform.system}.default; };
+        desktop = import ./tests/vm/desktop.nix { inherit pkgs; hotrod = self.packages.${pkgs.stdenv.hostPlatform.system}.default; };
       });
 
       devShells = each (pkgs: {

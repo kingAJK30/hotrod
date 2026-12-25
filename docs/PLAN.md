@@ -143,11 +143,13 @@ Trusted projects, the overlay for project commands, diff review, commit drafting
 
 ### M4: File search
 
-**Names and text built 2026-12-24**, ahead of its turn, because lost files came up on the first day of use. See [ADR 13](adr/0013-files-by-name-and-text.md). Left: search by meaning, if real requests need it.
+**Names and text built 2026-12-24**, ahead of its turn, because lost files came up on the first day of use. See [ADR 13](adr/0013-files-by-name-and-text.md). Search by meaning followed the same day, see [ADR 16](adr/0016-search-by-meaning.md).
 
 The file index, idle indexing and live name search.
 
 ### M5: Open a project
+
+**Built 2026-12-24.** See [ADR 17](adr/0017-opening-apps-and-projects.md). Tested in a sway without a screen, not yet in daily use.
 
 Launching apps on any Wayland desktop, the adapter interface, the sway adapter for window awareness and placement, and activity history.
 

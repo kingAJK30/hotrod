@@ -15,7 +15,8 @@ use hotrod_core::store::Store;
 use hotrod_daemon::api::{Service, router};
 use hotrod_daemon::config::Config;
 use hotrod_daemon::index::Index;
-use hotrod_daemon::model::Server;
+use hotrod_daemon::meaning::Meaning;
+use hotrod_daemon::model::{Embedder, Server};
 use hotrod_daemon::sandbox::Sandbox;
 use hotrod_daemon::system::Desktop;
 use tokio::net::{UnixListener, UnixStream};
@@ -68,12 +69,19 @@ async fn main() -> Result<()> {
         }
     };
 
-    let index = Arc::new(Index::new(home.clone(), hidden.clone(), shell.clone(), Some(&data.join("index.db")), config.files.contents)?);
     let store = Arc::new(Store::open(&data.join("hotrod.db"))?);
     let server = Arc::new(Server::new(config.model.clone())?);
     if !server.is_local() {
         eprintln!("warning: the model at {} is not on this computer, so task text and file contents are sent there", config.model.url);
     }
+    // Unless the user says so, documents are only sent to a model on this computer.
+    let meaning: Option<Arc<dyn Meaning>> = match config.files.meaning.as_deref().map(str::trim) {
+        Some("") => None,
+        None if !server.is_local() => None,
+        name => Some(Arc::new(Embedder { server: server.clone(), model: name.unwrap_or("nomic-embed-text").to_owned() })),
+    };
+    let index = Arc::new(Index::new(home.clone(), hidden.clone(), shell.clone(), Some(&data.join("index.db")), config.files.contents, meaning)?);
+    let recorder_home = home.clone();
     let service = Arc::new(Service::new(
         Agent {
             model: server.clone(),
@@ -102,12 +110,40 @@ async fn main() -> Result<()> {
         }
     });
 
+    let turn = service.agent.turn.clone();
     tokio::spawn(async move {
+        let mut complained = false;
         loop {
             if let Err(e) = index.update(true).await {
                 eprintln!("warning: could not index files: {e:#}");
             }
+            // Only while no task needs the model and the computer has little else to do.
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+            let load = || fs::read_to_string("/proc/loadavg").ok().and_then(|l| l.split(' ').next()?.parse::<f32>().ok()).unwrap_or(0.0);
+            if let Err(e) = index.understand(|| turn.available_permits() > 0 && load() < cores * 0.6).await
+                && !std::mem::replace(&mut complained, true)
+            {
+                eprintln!("warning: searching files by meaning is off: {e:#}");
+            }
             tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+    });
+
+    // Every so often, note which app and project are in front. Never titles or contents.
+    let (recorder, home) = (service.clone(), recorder_home);
+    tokio::spawn(async move {
+        const EVERY: u64 = 20;
+        loop {
+            tokio::time::sleep(Duration::from_secs(EVERY)).await;
+            let store = &recorder.agent.store;
+            if !store.records_activity().unwrap_or(false) {
+                continue;
+            }
+            let Ok(Some(windows)) = recorder.agent.system.windows().await else { continue };
+            if let Some(w) = windows.iter().find(|w| w.focused && !w.app.is_empty()) {
+                let project = hotrod_daemon::desktop::project_of(w.pid, &home);
+                let _ = store.add_activity(&w.app, project.as_deref(), EVERY as i64);
+            }
         }
     });
 

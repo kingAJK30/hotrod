@@ -1,6 +1,6 @@
-# Find files with a live name search and a text index, without meaning for now
+# Find files with a live name search and a text index
 
-Walking the home folder takes well under a second, so names are searched live and are never out of date. Only the text of documents is indexed, with SQLite's own full-text search. The plan also calls for search by meaning with `nomic-embed-text`. The model already tries several words and languages in one search, which found everything asked for so far, so meaning waits until real requests need it.
+Walking the home folder takes well under a second, so names are searched live and are never out of date. Only the text of documents is indexed, with SQLite's own full-text search. Search by meaning came later, see [ADR 16](0016-search-by-meaning.md).
 
 ## Consequences
 

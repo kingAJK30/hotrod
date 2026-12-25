@@ -59,6 +59,8 @@ pub enum Undo {
     /// Reversed from last to first.
     Many { steps: Vec<Undo> },
     Commits { project: PathBuf, commits: Committed },
+    /// Move a window back to where it was.
+    Window { window: i64, workspace: String },
     /// Put a sound setting back. For the default device, `device` is the earlier one.
     Audio { device: String, change: AudioChange },
     ForgetAgain { id: i64 },

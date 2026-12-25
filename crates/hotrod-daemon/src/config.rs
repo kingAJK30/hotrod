@@ -48,11 +48,14 @@ impl Default for WebConfig {
 pub struct FilesConfig {
     /// Whether to keep an index of the text in documents. Without it, files are found by name only.
     pub contents: bool,
+    /// The model on the model server that compares texts by meaning, or "" to search by words only. Naming one here also
+    /// allows sending documents to a server on another computer, which does not happen otherwise.
+    pub meaning: Option<String>,
 }
 
 impl Default for FilesConfig {
     fn default() -> Self {
-        Self { contents: true }
+        Self { contents: true, meaning: None }
     }
 }
 

@@ -15,13 +15,14 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use hotrod_core::command::Output;
-use hotrod_core::system::{AudioChange, AudioDevice, Probe, PushPlan, ServiceVerb, System, web_host};
+use hotrod_core::system::{AudioChange, AudioDevice, Place, Probe, PushPlan, ServiceVerb, System, Window, web_host};
 use regex::Regex;
 use reqwest::Url;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::config::WebConfig;
+use crate::desktop::{self, Sway};
 use crate::index::Index;
 use crate::sites::Sites;
 
@@ -121,7 +122,7 @@ impl System for Desktop {
         let os = fs::read_to_string("/etc/os-release").unwrap_or_default();
         let name = os.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).unwrap_or("Linux").trim_matches('"').to_owned();
         let now = run("date", &["+%A %Y-%m-%d %H:%M %Z"]).await.map(|o| o.0).unwrap_or_default();
-        let mut text = format!("This computer runs {name}. The user's home folder is {}. It is {}.", self.home.display(), now.trim());
+        let mut text = format!("This computer runs {name}. The user is called {} and their home folder is {}. It is {}.", std::env::var("USER").unwrap_or_default(), self.home.display(), now.trim());
         if name.contains("NixOS")
             && let Some(dir) = nixos_config(&self.home)
         {
@@ -134,8 +135,15 @@ impl System for Desktop {
         match probe {
             Probe::Usage => usage().await,
             Probe::Audio => audio().await,
+            Probe::Windows => {
+                let Some(windows) = self.windows().await? else { return Ok("Windows cannot be seen on this desktop. Opening apps still works.".into()) };
+                let line = |w: &Window| format!("{}: {} on workspace {}{}, \"{}\"\n", w.id, w.app, w.workspace, if w.focused { ", in front" } else { "" }, w.title.chars().take(100).collect::<String>());
+                Ok(if windows.is_empty() { "No windows are open.".into() } else { windows.iter().map(line).collect() })
+            }
+            // Hotrod's own records, which are not part of the computer.
+            Probe::Activity { .. } => bail!("the activity history is kept elsewhere"),
             Probe::Manual { page, about } => self.read_manual(page, about).await,
-            Probe::Files { words, folder, days } => self.index.find(words, folder.as_deref(), *days).await,
+            Probe::Files { words, about, folder, days } => self.index.find(words, about, folder.as_deref(), *days).await,
             Probe::Path { path } => {
                 let path = path.clone();
                 // A network drive that is gone can block for a long time.
@@ -270,6 +278,39 @@ impl System for Desktop {
         let target = format!("{0}:refs/heads/{0}", plan.branch);
         let (text, code) = git(project, &["push", "--set-upstream", "--", &plan.remote, &target], 180).await?;
         Ok(Output { text, code, timed_out: false })
+    }
+
+    fn app_name(&self, asked: &str) -> Result<String> {
+        let apps = desktop::apps(&self.home);
+        desktop::find(&apps, asked, std::env::var("TERMINAL").ok().as_deref()).map(|a| a.name.clone())
+    }
+
+    async fn open_app(&self, place: &Place) -> Result<String> {
+        desktop::open(place, &self.home).await
+    }
+
+    async fn windows(&self) -> Result<Option<Vec<Window>>> {
+        Sway::find().map(|s| s.windows()).transpose()
+    }
+
+    async fn move_window(&self, window: i64, workspace: &str) -> Result<()> {
+        Sway::find().context("windows cannot be moved on this desktop")?.move_to(window, workspace)
+    }
+
+    async fn focus_window(&self, window: i64) -> Result<()> {
+        Sway::find().context("windows cannot be reached on this desktop")?.focus(window)
+    }
+
+    async fn show_workspace(&self, workspace: &str) -> Result<()> {
+        Sway::find().context("workspaces cannot be reached on this desktop")?.show(workspace)
+    }
+
+    async fn free_workspace(&self) -> Result<Option<String>> {
+        Sway::find().map(|s| s.free_workspace()).transpose()
+    }
+
+    fn guess_setup(&self, project: &Path, used: &[String]) -> Vec<Place> {
+        desktop::guess(project, used, &self.home)
     }
 
     fn sites(&self) -> Vec<(&'static str, &'static str)> {
@@ -746,7 +787,7 @@ mod tests {
         sh(tmp.path(), &["init", "-q", "--bare", "far.git"]);
         sh(&p, &["init", "-q", "-b", "main"]);
         let hidden = Arc::new(hotrod_core::hidden::Hidden::new(tmp.path(), []));
-        let d = Desktop::new(tmp.path().into(), WebConfig::default(), Arc::new(Index::new(tmp.path().into(), hidden, Arc::new(None), Option::None, false).unwrap())).unwrap();
+        let d = Desktop::new(tmp.path().into(), WebConfig::default(), Arc::new(Index::new(tmp.path().into(), hidden, Arc::new(None), Option::None, false, Option::None).unwrap())).unwrap();
         sh(&p, &["commit", "-qm", "one", "--allow-empty"]);
         assert!(d.push_plan(&p).await.unwrap_err().to_string().contains("no remote"));
         sh(&p, &["remote", "add", "origin", far.to_str().unwrap()]);

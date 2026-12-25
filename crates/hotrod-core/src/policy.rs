@@ -79,6 +79,9 @@ pub fn judge(action: &Action, is_code: impl Fn(&Path) -> bool, known: Known) -> 
         Action::MakeFolder { .. } => free(Risk::Reversible),
         Action::Move { from, to } => file(is_code(from) || is_code(to)),
         Action::Look { .. } => Ok(Ruling { risk: Risk::ReadOnly, ask: None }),
+        // Opening an app or moving a window harms nothing. A whole project is checked first, since the choice is a guess.
+        Action::OpenApp { .. } | Action::MoveWindow { .. } => free(Risk::Reversible),
+        Action::OpenProject { .. } => ask(Risk::Reversible, Scope::Always),
         // Switching to a device the user did not name may be a wrong guess.
         Action::Audio { change: AudioChange::Default, named: false, .. } => ask(Risk::Reversible, Scope::Once),
         Action::Audio { .. } | Action::Remember { .. } | Action::Forget { .. } => Ok(Ruling { risk: Risk::Reversible, ask: None }),

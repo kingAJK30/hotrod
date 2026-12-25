@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{CommandSpec, Draft, FileChange};
 use crate::hidden::show;
-use crate::system::{AudioChange, Probe, ServiceVerb, web_host};
+use crate::system::{AudioChange, Place, Probe, ServiceVerb, web_host};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -32,6 +32,11 @@ pub enum Action {
     /// `named` says whether the user's own words fit the device.
     Audio { device: String, change: AudioChange, named: bool },
     Service { verb: ServiceVerb, unit: String },
+    OpenApp { place: Place },
+    /// Bring a window forward, or move it from one workspace to another.
+    MoveWindow { window: i64, app: String, from: String, to: Option<String> },
+    /// `overview` says what opens where, and where the choice comes from.
+    OpenProject { project: PathBuf, places: Vec<Place>, overview: String },
     /// Close a running program.
     Close { app: String, force: bool },
     /// Runs outside the sandbox, after the system's password prompt.
@@ -65,8 +70,8 @@ impl Action {
             _ => {}
         }
         let mut same = self.clone();
-        if let Action::Command { reason, .. } = &mut same {
-            reason.clear();
+        if let Action::Command { reason: extra, .. } | Action::OpenProject { overview: extra, .. } = &mut same {
+            extra.clear();
         }
         crate::files::hash(serde_json::to_string(&same).expect("actions are plain data").as_bytes())
     }
@@ -116,13 +121,22 @@ impl Action {
             Action::Move { from, to } => format!("Move {} to {}", s(from), s(to)),
             Action::Delete { path } => format!("Delete {}", s(path)),
             Action::MakeFolder { path } => format!("Create the folder {}", s(path)),
+            Action::OpenApp { place } => format!("Open {}", described(place, home)),
+            Action::MoveWindow { app, to: None, .. } => format!("Bring {app} forward"),
+            Action::MoveWindow { app, from, to: Some(to), .. } => format!("Move {app} from workspace {from} to {to}"),
+            Action::OpenProject { project, places, .. } => format!("Open the project {} with {}", s(project), places.iter().map(|p| p.app.as_str()).collect::<Vec<_>>().join(", ")),
             Action::Close { app, force: false } => format!("Close {app}"),
             Action::Close { app, force: true } => format!("Force {app} to stop, losing anything unsaved"),
             Action::Look { probe } => match probe {
+                Probe::Windows => "Look at the open windows".into(),
+                Probe::Activity { days } => format!("Look at which apps and projects you used in the last {days} days"),
                 Probe::Manual { page, about } if about.is_empty() => format!("Read the manual page {page}"),
                 Probe::Manual { page, about } => format!("Look up {about} in the manual page {page}"),
-                Probe::Files { words, folder, .. } => {
+                Probe::Files { words, about, folder, .. } => {
                     let place = folder.as_ref().map_or(String::new(), |f| format!(" in {}", s(f)));
+                    if words.is_empty() && !about.is_empty() {
+                        return format!("Look for files about {about}{place}");
+                    }
                     if words.is_empty() { format!("Look for recent files{place}") } else { format!("Look for files about {}{place}", words.join(", ")) }
                 }
                 Probe::Usage => "Check memory, processor and disk use".into(),
@@ -151,6 +165,13 @@ impl Action {
             Action::Forget { fact, .. } => format!("Forget: {fact}"),
         }
     }
+}
+
+/// An app to open, in words.
+pub fn described(place: &Place, home: &Path) -> String {
+    let open = place.open.as_ref().map_or(String::new(), |p| format!(" in {}", show(home, p)));
+    let on = place.workspace.as_ref().map_or(String::new(), |w| format!(" on workspace {w}"));
+    format!("{}{open}{on}", place.app)
 }
 
 /// What an action could cost if it is wrong, mildest first.

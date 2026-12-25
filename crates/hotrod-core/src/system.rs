@@ -23,7 +23,12 @@ pub enum Probe {
     /// A manual page on this computer, or the part of it that is about something.
     Manual { page: String, about: String },
     /// The user's files by name and by the text in documents. Without words, the latest ones.
-    Files { words: Vec<String>, folder: Option<PathBuf>, days: Option<u64> },
+    /// The open windows, where the desktop allows seeing them.
+    Windows,
+    /// Which apps and projects the user was in lately.
+    Activity { days: u32 },
+    /// `about` describes them, to search by meaning.
+    Files { words: Vec<String>, about: String, folder: Option<PathBuf>, days: Option<u64> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,6 +68,25 @@ impl ServiceVerb {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    pub id: i64,
+    pub app: String,
+    pub title: String,
+    pub workspace: String,
+    pub focused: bool,
+    pub pid: u32,
+}
+
+/// An app to open, with what and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub app: String,
+    pub open: Option<PathBuf>,
+    /// Without one, the app opens where the user is, or for a project on a free workspace.
+    pub workspace: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushPlan {
     pub remote: String,
     pub url: String,
@@ -91,6 +115,19 @@ pub trait System: Send + Sync {
     async fn push_plan(&self, project: &Path) -> Result<PushPlan>;
     /// Push exactly the commit in the plan, never by force.
     async fn push(&self, project: &Path, plan: &PushPlan) -> Result<Output>;
+    /// The proper name of an installed app, or an error that lists what is close.
+    fn app_name(&self, asked: &str) -> Result<String>;
+    /// Open an app and say what came of it.
+    async fn open_app(&self, place: &Place) -> Result<String>;
+    /// The open windows, or `None` if this desktop does not let Hotrod see them.
+    async fn windows(&self) -> Result<Option<Vec<Window>>>;
+    async fn move_window(&self, window: i64, workspace: &str) -> Result<()>;
+    async fn focus_window(&self, window: i64) -> Result<()>;
+    async fn show_workspace(&self, workspace: &str) -> Result<()>;
+    /// A workspace with nothing on it, if the desktop has workspaces Hotrod can see.
+    async fn free_workspace(&self) -> Result<Option<String>>;
+    /// What a project probably needs. `used` are the apps it was worked on with lately, most used first.
+    fn guess_setup(&self, project: &Path, used: &[String]) -> Vec<Place>;
     /// The websites Hotrod can search, with what each is good for. Empty if that is turned off.
     fn sites(&self) -> Vec<(&'static str, &'static str)>;
     /// Whether an address is on one of those sites.

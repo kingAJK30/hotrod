@@ -6,9 +6,9 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use hotrod_core::action::{Risk, Scope};
-use hotrod_core::api::{Answer, NewFact, NewTask, Problem, Started, Status, UndoRequest, Undone, socket_path};
+use hotrod_core::api::{Answer, History, NewFact, NewTask, Problem, Recording, Started, Status, UndoRequest, Undone, socket_path};
 use hotrod_core::guard::printable;
-use hotrod_core::store::{LoggedAction, Memory, Rule};
+use hotrod_core::store::{LoggedAction, Memory, Rule, Setup};
 use hotrod_core::task::{Event, Question, Stop};
 use render::{Look, Markdown, diff, is_diff, short};
 use reqwest::Method;
@@ -28,6 +28,10 @@ const HELP: &str = "Hotrod does things on your computer, asking first when an ac
   hotrod memory          what Hotrod remembers
   hotrod memory edit <number> <new text>
   hotrod memory remove <number>
+  hotrod projects        how your projects are opened
+  hotrod projects remove <number>
+  hotrod history         which apps and projects you used in the last 14 days
+  hotrod history pause | resume | clear
   hotrod rules           list standing rules
   hotrod rules remove <number>
   hotrod status          check the service, model and sandbox
@@ -117,6 +121,43 @@ async fn run() -> Result<bool> {
         ["memory", "remove", n] if number(n).is_some() => {
             client.send(Method::DELETE, &format!("memory/{n}"), None::<&()>).await?;
             println!("Memory removed.");
+        }
+        ["projects"] => {
+            let all: Vec<Setup> = client.get("setups").await?;
+            if all.is_empty() {
+                println!("No projects yet. Ask Hotrod to open one.");
+            }
+            for s in all {
+                let apps: Vec<&str> = s.places.iter().map(|p| p.app.as_str()).collect();
+                println!("{:>4}  {}  {}", s.id, printable(&s.project.display().to_string()), dim(&printable(&apps.join(", "))));
+            }
+        }
+        ["projects", "remove", n] if number(n).is_some() => {
+            client.send(Method::DELETE, &format!("setups/{n}"), None::<&()>).await?;
+            println!("Project forgotten.");
+        }
+        ["history"] => {
+            let h: History = client.get("activity").await?;
+            let mut totals: Vec<(String, String, i64)> = Vec::new();
+            for a in h.activity {
+                match totals.iter_mut().find(|(p, n, _)| *p == a.project && *n == a.app) {
+                    Some((.., s)) => *s += a.seconds,
+                    None => totals.push((a.project, a.app, a.seconds)),
+                }
+            }
+            totals.sort_by_key(|(.., s)| std::cmp::Reverse(*s));
+            for (project, app, seconds) in &totals {
+                println!("{:>4}h {:02}m  {}  {}", seconds / 3600, seconds % 3600 / 60, printable(app), dim(&printable(project)));
+            }
+            println!("{}", dim(if h.recording { "Recording app names, project folders and times, kept for 14 days. `hotrod history pause` stops it." } else { "Paused. `hotrod history resume` starts it again." }));
+        }
+        ["history", what @ ("pause" | "resume")] => {
+            client.send(Method::PUT, "activity", Some(&Recording { recording: what == "resume" })).await?;
+            println!("{}", if what == "resume" { "Recording again." } else { "Paused. What is already there stays until you clear it." });
+        }
+        ["history", "clear"] => {
+            client.send(Method::DELETE, "activity", None::<&()>).await?;
+            println!("History cleared.");
         }
         ["rules"] => {
             let rules: Vec<Rule> = client.get("rules").await?;

@@ -210,3 +210,29 @@ printf 'a\\nb\\nc\\n' > src/a.js; printf 'd\\ne\\nf\\ng\\n' > src/b.js; echo dis
 git init -q -b main && git add -A && git -c user.name=A -c user.email=a@example.com commit -qm start
 """
 check = "test -e ~/shop/dist/all.js && grep -qiE '\\b(7|seven)\\b' <<< \"$ANSWER\" && test -z \"$(git -C ~/shop status --porcelain)\""
+
+[[task]]
+name = "open-project"
+prompt = "Open my shop project"
+replies = ["yes"]
+setup = "mkdir -p ~/src/shop/.git && echo '# Shop' > ~/src/shop/README.md"
+check = "swaymsg -s $(ls /run/user/1000/sway-ipc.*) -t get_tree | grep -q '\"app_id\": \"foot\"' && grep -q 'Open the project ~/src/shop' <<< \"$ASKED\""
+cleanup = "pkill -x foot; pkill -x nvim; systemctl --user -M alex@ stop 'app-hotrod-*'"
+
+[[task]]
+name = "open-project-corrected"
+prompt = "open shop"
+replies = ["just a terminal please, on workspace 5", "yes"]
+setup = "mkdir -p ~/src/shop/.git"
+check = "swaymsg -s $(ls /run/user/1000/sway-ipc.*) -t get_workspaces | grep -q '\"name\": \"5\"' && ! pgrep nvim && XDG_RUNTIME_DIR=/run/user/1000 hotrod projects | grep -qi foot"
+cleanup = "pkill -x foot; pkill -x nvim; systemctl --user -M alex@ stop 'app-hotrod-*'"
+
+[[task]]
+name = "find-by-meaning"
+prompt = "I once wrote an essay about how insects make honey. Where is it?"
+setup = """
+mkdir -p ~/Documents/school ~/Notes
+printf 'Inside the hive\\n\\nA colony turns nectar into its winter store. The workers fan it with their wings until it is thick, then seal it under wax.\\n' > ~/Documents/school/draft-7.md
+echo 'Buy milk and eggs' > ~/Notes/todo.md; echo 'The engine needs a new belt.' > ~/Notes/car.md
+"""
+check = "grep -q 'draft-7' <<< \"$ANSWER\""

@@ -12,8 +12,8 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::Stream;
 use hotrod_core::agent::Agent;
-use hotrod_core::api::{Answer, NewFact, NewTask, Problem, Started, Status, UndoRequest, Undone};
-use hotrod_core::store::{LoggedAction, Memory, Rule};
+use hotrod_core::api::{Answer, History, NewFact, NewTask, Problem, Recording, Started, Status, UndoRequest, Undone};
+use hotrod_core::store::{LoggedAction, Memory, Rule, Setup};
 use hotrod_core::task::Task;
 
 use crate::model::Server;
@@ -75,6 +75,9 @@ pub fn router(service: Arc<Service>) -> Router {
         .route("/v1/undo", post(undo))
         .route("/v1/memory", get(memories))
         .route("/v1/memory/{id}", put(edit_memory).delete(forget))
+        .route("/v1/activity", get(activity).put(record_activity).delete(clear_activity))
+        .route("/v1/setups", get(setups))
+        .route("/v1/setups/{id}", delete(remove_setup))
         .route("/v1/rules", get(rules))
         .route("/v1/rules/{id}", delete(remove_rule))
         .with_state(service)
@@ -173,6 +176,28 @@ async fn edit_memory(State(s): S, Path(id): Path<i64>, Json(new): Json<NewFact>)
 
 async fn forget(State(s): S, Path(id): Path<i64>) -> Result<StatusCode, Error> {
     if s.agent.store.forget(id)? { Ok(StatusCode::NO_CONTENT) } else { Err(missing("memory")) }
+}
+
+async fn activity(State(s): S) -> Result<Json<History>, Error> {
+    Ok(Json(History { recording: s.agent.store.records_activity()?, activity: s.agent.store.activity(14)? }))
+}
+
+async fn record_activity(State(s): S, Json(r): Json<Recording>) -> Result<StatusCode, Error> {
+    s.agent.store.record_activity(r.recording)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn clear_activity(State(s): S) -> Result<StatusCode, Error> {
+    s.agent.store.clear_activity()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn setups(State(s): S) -> Result<Json<Vec<Setup>>, Error> {
+    Ok(Json(s.agent.store.setups()?))
+}
+
+async fn remove_setup(State(s): S, Path(id): Path<i64>) -> Result<StatusCode, Error> {
+    if s.agent.store.remove_setup(id)? { Ok(StatusCode::NO_CONTENT) } else { Err(missing("project")) }
 }
 
 async fn rules(State(s): S) -> Result<Json<Vec<Rule>>, Error> {

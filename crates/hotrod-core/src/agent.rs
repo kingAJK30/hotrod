@@ -17,8 +17,8 @@ use crate::guard::{planted, redact};
 use crate::hidden::{absolute, real, show};
 use crate::model::{Cleaner, Message, Model, Reply, Request, Role};
 use crate::policy::{Known, Ruling, judge};
-use crate::store::Store;
-use crate::system::{AudioChange, AudioDevice, Probe, PushPlan, ServiceVerb, System, names_device, ordered, web_host};
+use crate::store::{Activity, Store};
+use crate::system::{AudioChange, AudioDevice, Place, Probe, PushPlan, ServiceVerb, System, names_device, ordered, web_host};
 use crate::task::{Event, Question, Stop, Task};
 
 pub struct Agent {
@@ -60,6 +60,8 @@ impl Default for Limits {
 
 /// Steps in a row that only look, before the model has to act or answer.
 const MAX_LOOKS: usize = 10;
+/// The same once a one-step job such as restarting a service has worked. A look or two to check it is enough.
+const MAX_LOOKS_AFTER: usize = 3;
 /// Longest tool result the model is given.
 const MAX_RESULT: usize = 12_000;
 /// Searches of websites in one task. Asking too often would wear out the sites' welcome.
@@ -81,7 +83,8 @@ When something fails, read why and use the tool that fits. If it still fails, sa
 The user's own files never need root. Use run_as_root only for the system itself, when nothing else can do it. On NixOS, a lasting change to the system belongs in its configuration files, so propose an edit there.
 If the cause is physical, such as a device that is not detected, no command will fix it: tell the user what to do.
 Use remember for lasting facts that will help later, such as where a project is, a preference, or a fix that worked. Do not remember one-off details.
-What you cannot do yet: see or arrange windows, or open apps.
+Open apps or projects only when the user asks to have them opened. Running, fixing, building or committing something needs no windows. If the user corrects which apps a project opens with, call open_project again with `windows`.
+Never say that you cannot do something before a tool has refused it.
 When something has stopped and the user wants it back, start it again first, and look deeper only if that fails.
 To run a project's tests, build or formatter, use run_command with the project in both `folder` and `write`. What it builds is kept. What it changes in the user's own files is held back, shown to the user as a diff, and only then made.
 Commit only when the user asks for it. First read `git status --short`, `git diff HEAD` and `git log --oneline -8` with the shell. Then call commit once with all the commits: one for each separate purpose, with messages in the style of the log. The user sees them before anything is committed. Push only when the user asks to push.
@@ -95,8 +98,9 @@ fn tools(sites: &[(&str, &str)], act: bool) -> Vec<Value> {
         json!({ "name": name, "description": description, "parameters": { "type": "object", "properties": properties, "required": required } })
     };
     vec![
-        tool("find_files", "Find the user's files by name and by the text inside documents, including PDFs. Fast, and covers the whole home folder. Any of the words may match; the best matches come first.",
+        tool("find_files", "Find the user's files by name, by the text inside documents, including PDFs, and by meaning. Fast, and covers the whole home folder. Any of the words may match; the best matches come first.",
             json!({ "words": list("words likely to be in the name or the text, each one a single word, with synonyms or other languages if useful. Leave empty for the latest files"),
+                "about": text("what the file is about, as a short sentence, to find it even if it uses other words"),
                 "folder": text("only look inside this folder"), "days": { "type": "integer", "description": "only files changed in the last so many days" } }), &[]),
         tool("shell", "Run a bash command that only reads, in a sandbox. It cannot change files or use the network. Use it to search inside a project, inspect files, or read git history.",
             json!({ "command": text("the command"), "folder": text("the folder to run it in, and the only one it can see. Default: ~") }), &["command"]),
@@ -111,6 +115,15 @@ fn tools(sites: &[(&str, &str)], act: bool) -> Vec<Value> {
         tool("run_command", "Run a bash command that has to change files or use the network, such as tests, a build, a formatter or a download. Ask for as little access as possible. Use the file tools for simple changes.",
             json!({ "command": text("the command"), "folder": text("the folder to run it in, and the only one it can see. Leave out if it needs none of the user's files"), "write": list("folders it may change; leave empty if none"),
                 "network": { "type": "boolean", "description": "whether it needs the network" }, "reason": text("why, in one sentence") }), &["command", "reason"]),
+        tool("open_app", "Open an app on the user's desktop, if wanted with a file or in a folder. Also takes kinds: terminal, browser, editor, files.",
+            json!({ "app": text("its name"), "path": text("a file or folder to open in it"), "workspace": text("the workspace to put it on; leave out for the current one") }), &["app"]),
+        tool("open_project", "Open a project's windows on the user's desktop, only when they ask to open it. Never needed for reading, running or changing the project. Leave out `windows` to use the remembered or guessed choice; the user is shown it first.",
+            json!({ "project": text("its folder, or just its name"), "windows": { "type": "array", "items": { "type": "object", "required": ["app"], "properties": {
+                "app": text("its name"), "path": text("a file or folder; default: the project"), "workspace": text("leave out for a free one") } } } }), &["project"]),
+        tool("windows", "The open windows, with their numbers, apps, titles and workspaces.", json!({}), &[]),
+        tool("move_window", "Move a window to another workspace, or without a workspace bring it forward.",
+            json!({ "window": { "type": "integer", "description": "its number from windows" }, "workspace": text("the workspace's name or number") }), &["window"]),
+        tool("recent_activity", "Which apps and projects the user was in lately, and when.", json!({ "days": { "type": "integer", "description": "1 to 14, default 2" } }), &[]),
         tool("close_app", "Close a running program. Says whether it really ended.",
             json!({ "name": text("its name, as system_status shows it"), "force": { "type": "boolean", "description": "only after closing it normally did not work; loses unsaved work" } }), &["name"]),
         tool("commit", "Make git commits of whole files. The user is shown all of them first. Does not push.",
@@ -131,7 +144,7 @@ fn tools(sites: &[(&str, &str)], act: bool) -> Vec<Value> {
                 "volume": { "type": "integer", "description": "percent, 0 to 100" }, "mute": { "type": "boolean" } }), &["output"]),
         tool("control_service", "Start, stop or restart one of the user's own services. For system services use run_as_root with systemctl.",
             json!({ "action": { "type": "string", "enum": ["start", "stop", "restart"] }, "name": text("the service") }), &["action", "name"]),
-        tool("run_as_root", "Run a command as root. The user approves it and enters their password. Never for files in the home folder.", json!({ "command": text("the command, without sudo"), "reason": text("why, in one sentence") }), &["command", "reason"]),
+        tool("run_as_root", "Run a command as root. Names such as ~, $USER and $(id -u) mean root there, so write the user's own name. The user approves it and enters their password. Never for files in the home folder.", json!({ "command": text("the command, without sudo"), "reason": text("why, in one sentence") }), &["command", "reason"]),
         tool("search_sites", &format!("Look something up on good websites. Use it for anything you are not sure of or that may have changed. Choose the one to three sites that fit the question best. Gives the parts that fit, which often answer the question. Never put private details in the query. The sites:\n{}", sites.iter().map(|(n, d)| format!("{n}: {d}")).collect::<Vec<_>>().join("\n")),
             json!({ "query": text("one to four plain keywords, the most important first"), "sites": { "type": "array", "items": { "type": "string", "enum": sites.iter().map(|(n, _)| *n).collect::<Vec<_>>() } } }), &["query", "sites"]),
         tool("read_manual", "Read a manual page on this computer. Always the first choice for how a program or its settings work, because it matches the installed version. All NixOS options are in the page configuration.nix.",
@@ -143,7 +156,7 @@ fn tools(sites: &[(&str, &str)], act: bool) -> Vec<Value> {
         tool("forget", "Remove something remembered.", json!({ "number": { "type": "integer", "description": "the number of the memory" } }), &["number"]),
     ].into_iter().filter(|t| {
         let name = t["name"].as_str().unwrap_or_default();
-        (!sites.is_empty() || name != "search_sites") && !(act && ["read_manual", "find_files", "shell", "read_files", "check_path", "system_status", "service_status", "read_logs", "audio_status"].contains(&name))
+        (!sites.is_empty() || name != "search_sites") && !(act && ["windows", "recent_activity", "read_manual", "find_files", "shell", "read_files", "check_path", "system_status", "service_status", "read_logs", "audio_status"].contains(&name))
     }).collect()
 }
 
@@ -182,6 +195,12 @@ struct Run<'a> {
     said: String,
     prompt: String,
     searches: usize,
+    /// A one-step job was done, so there is little left to look into.
+    settled: bool,
+    /// What was opened in this task.
+    opened: HashSet<String>,
+    /// Whether the user was found not to have asked for windows, which is only pointed out once.
+    unasked: bool,
     /// The tools for looking are gone.
     looked_enough: bool,
     /// What the last command wanted to change in the user's files.
@@ -204,6 +223,9 @@ impl Agent {
             said: prompt.to_owned(),
             prompt: prompt.to_owned(),
             searches: 0,
+            settled: false,
+            opened: HashSet::new(),
+            unasked: false,
             looked_enough: false,
             held: Held::default(),
             planted: false,
@@ -225,6 +247,7 @@ impl Agent {
             Undo::Restore { .. } | Undo::MoveBack { .. } | Undo::RestoreFolder { .. } | Undo::RemoveFolders { .. } => self.files.undo(&undo),
             Undo::Many { .. } => self.files.undo(&undo),
             Undo::Commits { project, commits } => self.shell.uncommit(project, commits).await,
+            Undo::Window { window, workspace } => self.system.move_window(*window, workspace).await,
             Undo::Audio { device, change } => self.system.set_audio(device, change).await,
             Undo::ForgetAgain { id } => self.store.forget(*id).map(drop),
             Undo::RememberAgain { fact } => self.store.remember(fact, "undone").map(drop),
@@ -268,7 +291,8 @@ impl Run<'_> {
                 messages.push(Message::new(Role::User, note));
             }
             shorten(&mut messages, a.limits.context_tokens);
-            self.looked_enough = looks >= MAX_LOOKS;
+            let most = if self.settled { MAX_LOOKS_AFTER } else { MAX_LOOKS };
+            self.looked_enough = looks >= most;
             self.turn.take().await;
             let start = Instant::now();
             let reply = self.ask_model(&messages, if last { vec![] } else { tools(&a.system.sites(), self.looked_enough) }).await?;
@@ -299,7 +323,9 @@ impl Run<'_> {
                 } else {
                     "You already did exactly this, and the result is the same. Use what you have, or answer the user.".into()
                 };
-                if looks + 1 >= MAX_LOOKS {
+                if self.settled && looks + 1 >= MAX_LOOKS_AFTER {
+                    result.push_str("\n\n[Hotrod: what you did worked. Tell the user now, and mention anything else you noticed instead of looking into it.]");
+                } else if looks + 1 >= MAX_LOOKS {
                     result.push_str("\n\n[Hotrod: that was enough looking. The tools for looking are gone now. Make the fix, or answer with what you know.]");
                 } else if looks >= 4 && looks % 2 == 0 {
                     result.push_str("\n\n[Hotrod: you have looked several times. If you can already explain this, fix it or answer now.]");
@@ -356,8 +382,20 @@ impl Run<'_> {
         format!("I got stuck and could not finish. So far I did this:\n{}\nWhat should I look at next?", self.tried.iter().map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n"))
     }
 
+    /// Whether the user's request is about having something on the screen.
+    fn wants_windows(&self) -> bool {
+        const WORDS: &[&str] = &["open", "launch", "start", "show", "bring", "pull", "work", "set", "setup", "continue", "switch"];
+        self.prompt.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
+    }
+
     /// Run one tool call. Problems the model can fix come back as its result; an error ends the task.
     async fn call(&mut self, name: &str, args: &Value) -> Result<String> {
+        // Other languages have other words, so insisting is allowed.
+        if name == "open_project" && !self.wants_windows() && !std::mem::replace(&mut self.unasked, true) {
+            // The same call again is an answer here, not a repeat.
+            self.seen.retain(|k| !k.starts_with("open_project "));
+            return Ok("refused: the user did not ask to have the project opened on their screen, and nothing else needs that. Use the other tools for what they asked. Only if they did ask for it in their own words, call this again.".into());
+        }
         let action = match self.parse(name, args).await {
             Ok(a) => a,
             Err(e) => return Ok(format!("error: {e:#}")),
@@ -487,7 +525,7 @@ impl Run<'_> {
             "find_files" => {
                 let words = list("words").iter().flat_map(|w| w.split_whitespace()).map(str::to_lowercase).collect();
                 let folder = some("folder").map(|f| files.resolve(&f)).transpose()?.filter(|f| f != files.home());
-                Action::Look { probe: Probe::Files { words, folder, days: args["days"].as_u64() } }
+                Action::Look { probe: Probe::Files { words, about: some("about").unwrap_or_default(), folder, days: args["days"].as_u64() } }
             }
             "shell" => {
                 let folder = folder()?;
@@ -497,6 +535,22 @@ impl Run<'_> {
                     _ => None,
                 };
                 Action::Command { command: text("command")?, folder: Some(folder), write: vec![], network: false, project, reason: String::new() }
+            }
+            "open_app" => {
+                let open = some("path").map(|p| files.resolve(&p)).transpose()?;
+                if let Some(p) = open.as_ref().filter(|p| !p.exists()) {
+                    bail!("{} does not exist", show(files.home(), p));
+                }
+                Action::OpenApp { place: Place { app: self.agent.system.app_name(&text("app")?)?, open, workspace: some("workspace") } }
+            }
+            "open_project" => self.setup(args)?,
+            "windows" => Action::Look { probe: Probe::Windows },
+            "recent_activity" => Action::Look { probe: Probe::Activity { days: args["days"].as_u64().unwrap_or(2).clamp(1, 14) as u32 } },
+            "move_window" => {
+                let windows = self.agent.system.windows().await?.context("windows cannot be seen or moved on this desktop")?;
+                let id = args["window"].as_i64().context("`window` is missing")?;
+                let w = windows.iter().find(|w| w.id == id).with_context(|| format!("there is no window {id}. Use windows to see them"))?;
+                Action::MoveWindow { window: id, app: w.app.clone(), from: w.workspace.clone(), to: some("workspace") }
             }
             "commit" => self.draft(args).await?,
             "push" => {
@@ -572,6 +626,10 @@ impl Run<'_> {
             },
             "run_as_root" => {
                 let command = text("command")?;
+                if let Some(w) = ["$(id", "`id", "$USER", "${USER", "$(whoami", "`whoami", "$HOME", "${HOME", "$LOGNAME", "$UID", "${UID"].iter().find(|w| command.contains(**w)) {
+                    let user = files.home().file_name().unwrap_or_default().to_string_lossy();
+                    bail!("{w} would mean root here, not the user. Write the user's name, which is {user}, or their full home folder {}", files.home().display());
+                }
                 if let Some(p) = own_file_as_root(&command, files.home()) {
                     bail!("root is not needed for {p}, which belongs to the user, and would leave files the user cannot change. Use write_file, make_folder, move_file, delete_file or run_command.");
                 }
@@ -617,6 +675,56 @@ impl Run<'_> {
             }
             _ => bail!("there is no tool called {name}"),
         })
+    }
+
+    /// What to open for a project: what the user said, or how it was before, or else a guess.
+    fn setup(&self, args: &Value) -> Result<Action> {
+        let (files, system) = (&self.agent.files, &self.agent.system);
+        let asked = args["project"].as_str().map(str::trim).filter(|p| !p.is_empty()).context("`project` is missing")?;
+        let setups = self.agent.store.setups()?;
+        let project = match files.resolve(asked) {
+            Ok(p) if p.is_dir() && p != files.home() => p,
+            _ => {
+                let mut found = projects_named(files.home(), asked);
+                found.retain(|p| !files.is_hidden(p));
+                match &found[..] {
+                    [one] => one.clone(),
+                    [] => bail!("no project folder is called \"{asked}\". Use find_files to look for it, or ask the user where it is"),
+                    many => bail!("several folders fit \"{asked}\". Ask the user which one: {}", many.iter().take(8).map(|p| show(files.home(), p)).collect::<Vec<_>>().join(", ")),
+                }
+            }
+        };
+        let given = args["windows"].as_array().filter(|w| !w.is_empty());
+        let known = setups.into_iter().find(|s| s.project == project).map(|s| s.places);
+        let (places, why) = match (given, known) {
+            (Some(windows), _) => {
+                let places = windows.iter().map(|w| {
+                    let part = |k: &str| w[k].as_str().map(str::trim).filter(|t| !t.is_empty());
+                    let app = system.app_name(part("app").context("each window needs an `app`")?)?;
+                    let open = match part("path") {
+                        Some(p) if p.starts_with(['/', '~']) => files.resolve(p)?,
+                        Some(p) => files.resolve(&project.join(p).to_string_lossy())?,
+                        None => project.clone(),
+                    };
+                    if !open.exists() {
+                        bail!("{} does not exist", show(files.home(), &open));
+                    }
+                    Ok(Place { app, open: Some(open), workspace: part("workspace").map(str::to_owned) })
+                }).collect::<Result<Vec<_>>>()?;
+                (places, "I will remember this for next time.")
+            }
+            (None, Some(places)) => (places, "This is how you had it last time."),
+            (None, None) => (system.guess_setup(&project, &self.agent.store.apps_for(&project)?), "This is a guess. Tell me what to change, and I will remember it for next time."),
+        };
+        if places.is_empty() {
+            bail!("there is no telling which apps this project needs. Ask the user");
+        }
+        if places.len() > 8 {
+            bail!("that is too many windows for one project");
+        }
+        let line = |p: &Place| format!("{}{}\n", crate::action::described(p, files.home()), if p.workspace.is_none() { " on a free workspace" } else { "" });
+        let overview = places.iter().map(line).collect::<String>() + "\n" + why;
+        Ok(Action::OpenProject { project, places, overview })
     }
 
     /// Turn the model's proposal into commits that git will accept, so that the user is not asked in vain.
@@ -697,6 +805,10 @@ impl Run<'_> {
             if self.searches > MAX_SEARCHES {
                 return Ok("refused: that is enough searching for one task. Open the most promising page, or tell the user what you found and what is still unclear.".into());
             }
+        }
+        let opens = matches!(action, Action::OpenApp { .. } | Action::OpenProject { .. });
+        if opens && self.opened.contains(&action.fingerprint()) {
+            return Ok("That is open already, because you just did this. Tell the user.".into());
         }
         let mut prepared = match a.files.prepare(&action) {
             Ok(p) => p,
@@ -812,6 +924,10 @@ impl Run<'_> {
         self.tried.push(if ok { summary.clone() } else { format!("{summary} (failed)") });
         if changes {
             self.version += 1;
+            if ok && opens {
+                self.opened.insert(action.fingerprint());
+            }
+            self.settled = ok && matches!(action, Action::Service { .. } | Action::Close { .. } | Action::Audio { .. } | Action::OpenApp { .. } | Action::OpenProject { .. } | Action::MoveWindow { .. });
         }
         if ok && !new_paths.is_empty() {
             let home = a.files.home();
@@ -858,6 +974,43 @@ impl Run<'_> {
         let a = self.agent;
         let done = |text: &str| Ok((text.to_owned(), String::new(), true));
         match action {
+            Action::Look { probe: Probe::Activity { days } } => {
+                let text = if a.store.records_activity()? { summarize(&a.store.activity(*days)?, a.files.home()) } else { "The user has turned the activity history off.".into() };
+                return Ok(("looked".into(), text, true));
+            }
+            Action::OpenApp { place } => return Ok(("opened".into(), a.system.open_app(place).await?, true)),
+            Action::MoveWindow { window, from, to, .. } => {
+                match to {
+                    Some(to) => {
+                        a.system.move_window(*window, to).await?;
+                        a.store.set_undo(id, &Undo::Window { window: *window, workspace: from.clone() })?;
+                    }
+                    None => a.system.focus_window(*window).await?,
+                }
+                return done("Done.");
+            }
+            Action::OpenProject { project, places, .. } => {
+                let free = a.system.free_workspace().await?;
+                let (mut out, mut any) = (String::new(), false);
+                for p in places {
+                    let place = Place { workspace: p.workspace.clone().or_else(|| free.clone()), ..p.clone() };
+                    match a.system.open_app(&place).await {
+                        Ok(t) => {
+                            any = true;
+                            out.push_str(&format!("{t}\n"));
+                        }
+                        Err(e) => out.push_str(&format!("{} did not open: {e:#}\n", p.app)),
+                    }
+                }
+                if any {
+                    a.store.save_setup(project, places)?;
+                    // The user wants to be there now, not where they asked.
+                    if let Some(w) = places.iter().find_map(|p| p.workspace.clone()).filter(|_| places.iter().all(|p| p.workspace.is_some())).or(free) {
+                        a.system.show_workspace(&w).await?;
+                    }
+                }
+                return Ok((if any { "opened".into() } else { "nothing opened".into() }, out, any));
+            }
             Action::Look { probe } => return Ok(("looked".into(), redact(&a.system.look(probe).await?), true)),
             Action::Audio { device, change, .. } => {
                 let outputs = a.system.outputs().await?;
@@ -1030,6 +1183,9 @@ impl Run<'_> {
             self.refused.insert(subject(action));
         }
         Ok(match verdict {
+            Verdict::Revise if matches!(action, Action::OpenProject { .. }) => format!(
+                "Not opened yet. The user wants it this way instead: \"{reply}\". Call open_project again now with `windows`: one entry for each app they want and no others, with `workspace` if they named one, and `path` if they named one."
+            ),
             Verdict::Revise => format!("Not done. The user wants something different: \"{reply}\". Change the action to fit and call the tool again."),
             _ => format!("The user was shown this and decided against it, answering \"{reply}\". That is their choice, not an error, so nothing was changed. Do not try it again or another way. If nothing else is left to do, tell them in one short sentence that you left it as it was."),
         })
@@ -1137,13 +1293,79 @@ fn only_announces(reply: &str) -> bool {
     reply.len() < 400 && ["I will ", "I'll ", "Let me ", "I am going to ", "I'm going to "].iter().any(|s| start.starts_with(s)) && !reply.contains('?')
 }
 
+/// Folders with this name that look like projects, not too deep in the home folder.
+fn projects_named(home: &Path, name: &str) -> Vec<PathBuf> {
+    let plain = |t: &str| t.to_lowercase().replace([' ', '-', '_', '.'], "");
+    let wanted = plain(name.trim_end_matches('/').rsplit('/').next().unwrap_or(name));
+    let (mut exact, mut near, mut todo) = (Vec::new(), Vec::new(), vec![(home.to_owned(), 0)]);
+    while let Some((dir, depth)) = todo.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let folder = e.file_name().to_string_lossy().into_owned();
+            if !e.file_type().is_ok_and(|t| t.is_dir()) || folder.starts_with('.') || ["node_modules", "target", "go", "snap"].contains(&folder.as_str()) {
+                continue;
+            }
+            let path = e.path();
+            // Only where a project starts, not every folder inside one.
+            let project = project_root(home, &path).as_deref() == Some(&path);
+            if project && plain(&folder) == wanted {
+                exact.push(path);
+            } else {
+                if project && wanted.len() > 2 && plain(&folder).contains(&wanted) {
+                    near.push(path.clone());
+                }
+                if !project && depth < 5 {
+                    todo.push((path, depth + 1));
+                }
+            }
+        }
+    }
+    if exact.is_empty() { near } else { exact }
+}
+
+/// The activity history in words, a line per day and project.
+fn summarize(all: &[Activity], home: &Path) -> String {
+    if all.is_empty() {
+        return "Nothing was recorded in that time.".into();
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    // A project, the seconds spent in it, and the apps.
+    type Spent = (String, i64, Vec<String>);
+    let mut days: Vec<(i64, Vec<Spent>)> = Vec::new();
+    for a in all {
+        let ago = (now - a.hour) / 86400;
+        if days.last().is_none_or(|(d, _)| *d != ago) {
+            days.push((ago, vec![]));
+        }
+        let project = if a.project.is_empty() { "no project".into() } else { show(home, Path::new(&a.project)) };
+        if let Some((_, projects)) = days.last_mut() {
+            match projects.iter_mut().find(|(p, ..)| *p == project) {
+                Some((_, seconds, apps)) => {
+                    *seconds += a.seconds;
+                    if !apps.contains(&a.app) {
+                        apps.push(a.app.clone());
+                    }
+                }
+                None => projects.push((project, a.seconds, vec![a.app.clone()])),
+            }
+        }
+    }
+    days.iter().map(|(ago, projects)| {
+        let day = match ago {
+            0 => "In the last 24 hours".into(),
+            n => format!("{n} to {} days ago", n + 1),
+        };
+        let lines: String = projects.iter().map(|(p, s, apps)| format!("  {p}: {} minutes in {}\n", (s + 59) / 60, apps.join(", "))).collect();
+        format!("{day}, the latest first:\n{lines}")
+    }).collect()
+}
+
 /// The git project a path is in, below the home folder.
 fn git_root(home: &Path, path: &Path) -> Option<PathBuf> {
     path.ancestors().take_while(|p| p.starts_with(home) && *p != home).find(|p| p.join(".git").exists()).map(Path::to_owned)
 }
 
 /// The project a path is in: its git project, or else the nearest folder that a build tool would call one.
-fn project_root(home: &Path, path: &Path) -> Option<PathBuf> {
+pub fn project_root(home: &Path, path: &Path) -> Option<PathBuf> {
     const SIGNS: &[&str] = &["flake.nix", "shell.nix", "Cargo.toml", "package.json", "pyproject.toml", "setup.py", "go.mod", "Makefile", "CMakeLists.txt", "meson.build", "build.gradle", "pom.xml", "justfile", "Gemfile", "composer.json", "build.zig", "mix.exs"];
     git_root(home, path).or_else(|| path.ancestors().take_while(|p| p.starts_with(home) && *p != home).find(|p| SIGNS.iter().any(|s| p.join(s).exists())).map(Path::to_owned))
 }
@@ -1189,6 +1411,8 @@ fn subject(action: &Action) -> String {
         Action::Commit { .. } => "commit".into(),
         Action::Push { .. } => "push".into(),
         Action::Close { app, .. } => format!("close {app}"),
+        Action::OpenApp { .. } | Action::OpenProject { .. } => action.fingerprint(),
+        Action::MoveWindow { window, .. } => format!("window {window}"),
         Action::Web { .. } | Action::SearchSites { .. } => "web".into(),
         Action::ShowPage { .. } => "browser".into(),
         Action::Remember { .. } | Action::Forget { .. } => "memory".into(),
@@ -1200,6 +1424,7 @@ fn subject(action: &Action) -> String {
 fn preview(action: &Action, prepared: Option<&Prepared>) -> String {
     match (action, prepared) {
         (_, Some(p)) => p.preview.clone(),
+        (Action::OpenProject { overview, .. }, _) => overview.clone(),
         (Action::Commit { overview, .. }, _) => overview.clone(),
         (Action::Push { overview, .. }, _) => format!("New commits that would be sent:\n{overview}"),
         (Action::Web { url, .. } | Action::ShowPage { url }, _) => url.clone(),
@@ -1281,6 +1506,20 @@ mod tests {
             assert!(!searches_home(c, home, true), "{c}");
         }
         assert!(!searches_home("grep -r x .", home, false));
+    }
+
+    #[test]
+    fn finds_projects_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        for p in ["src/shop/.git", "src/shop/shop", "old/shop-api/.git", "src/my_site/.git", "shop-notes", ".cache/shop/.git"] {
+            std::fs::create_dir_all(home.join(p)).unwrap();
+        }
+        let named = |n: &str| projects_named(&home, n).iter().map(|p| p.strip_prefix(&home).unwrap().display().to_string()).collect::<Vec<_>>();
+        assert_eq!(named("Shop"), ["src/shop"]);
+        assert_eq!(named("my site"), ["src/my_site"]);
+        assert_eq!(named("api"), ["old/shop-api"]);
+        assert!(named("nothing").is_empty());
     }
 
     #[test]

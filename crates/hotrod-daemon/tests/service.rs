@@ -14,8 +14,8 @@ use hotrod_core::files::Files;
 use hotrod_core::hidden::Hidden;
 use hotrod_core::model::{Model, Reply, Request, Role, Sink, ToolCall};
 use hotrod_core::command::Output;
-use hotrod_core::store::{LoggedAction, Memory, Rule, Store};
-use hotrod_core::system::{AudioChange, AudioDevice, Probe, PushPlan, ServiceVerb, System};
+use hotrod_core::store::{LoggedAction, Memory, Rule, Setup, Store};
+use hotrod_core::system::{AudioChange, AudioDevice, Place, Probe, PushPlan, ServiceVerb, System, Window};
 use hotrod_core::task::{Event, Question, Stop};
 use hotrod_daemon::api::{Service, router};
 use hotrod_daemon::sandbox::Sandbox;
@@ -101,6 +101,32 @@ impl System for Pretend {
     async fn push(&self, _: &Path, plan: &PushPlan) -> anyhow::Result<Output> {
         self.done.lock().unwrap().push(format!("push {} {}", plan.remote, plan.branch));
         Ok(Output { text: "ok".into(), code: Some(0), timed_out: false })
+    }
+    fn app_name(&self, asked: &str) -> anyhow::Result<String> {
+        if asked == "nope" { anyhow::bail!("no app is called nope") } else { Ok(asked.to_owned()) }
+    }
+    async fn open_app(&self, p: &Place) -> anyhow::Result<String> {
+        self.done.lock().unwrap().push(format!("open {} {} {:?}", p.app, p.open.as_ref().and_then(|o| o.file_name()).unwrap_or_default().to_string_lossy(), p.workspace));
+        Ok(format!("{} is open", p.app))
+    }
+    async fn windows(&self) -> anyhow::Result<Option<Vec<Window>>> {
+        Ok(Some(vec![Window { id: 7, app: "foot".into(), title: "~".into(), workspace: "1".into(), focused: true, pid: 1 }]))
+    }
+    async fn move_window(&self, id: i64, to: &str) -> anyhow::Result<()> {
+        self.done.lock().unwrap().push(format!("move {id} {to}"));
+        Ok(())
+    }
+    async fn focus_window(&self, _: i64) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn show_workspace(&self, _: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn free_workspace(&self) -> anyhow::Result<Option<String>> {
+        Ok(Some("4".into()))
+    }
+    fn guess_setup(&self, project: &Path, _: &[String]) -> Vec<Place> {
+        vec![Place { app: "editor".into(), open: Some(project.into()), workspace: None }]
     }
     fn sites(&self) -> Vec<(&'static str, &'static str)> {
         vec![("wikipedia", "knowledge")]
@@ -495,6 +521,27 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn stays_with_what_was_asked() {
+    let h = hotrod().await;
+    fs::write(h.home.join("proj/Cargo.toml"), "").unwrap();
+    let open = || call("open_project", json!({ "project": "proj" }));
+    h.script([open()]);
+    h.start("run the formatter in proj").await.finish().await;
+    assert!(h.last_result().contains("did not ask"));
+    // Asked in words the rule does not know.
+    h.script([open(), open()]);
+    h.start("abre proj por favor").await.question().await;
+    // Root's own name is not the user's.
+    h.script([call("run_as_root", json!({ "command": "chown $(id -u) /srv/x", "reason": "" }))]);
+    h.start("x").await.finish().await;
+    assert!(h.last_result().contains("would mean root"));
+    // After a job that is done there is only a little looking.
+    h.script(std::iter::once(call("control_service", json!({ "action": "restart", "name": "sync" }))).chain((0..6).map(|i| call("shell", json!({ "command": format!("echo {i}") })))));
+    h.start("restart sync").await.finish().await;
+    assert!(h.model.results.lock().unwrap().iter().any(|r| r.contains("what you did worked")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn new_folders_are_free_except_in_a_project_of_the_users() {
     let h = hotrod().await;
     let write = |p: &str| call("write_file", json!({ "path": p, "content": "x" }));
@@ -585,6 +632,39 @@ async fn a_trusted_project_runs_its_commands_but_source_changes_are_still_shown(
     assert_eq!((git(&p, &["log", "--format=%s"]).as_str(), h.text("proj/main.rs").as_str()), ("start", "one\n2\n"));
     assert_eq!(h.undo().await, 200);
     assert_eq!(h.text("proj/main.rs"), "one\ntwo\n", "what the command changed can be undone too");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opens_a_project_as_corrected_and_remembers_it() {
+    let h = hotrod().await;
+    fs::write(h.home.join("proj/Cargo.toml"), "").unwrap();
+    let open = |w: Value| call("open_project", json!({ "project": "Proj", "windows": w }));
+    h.script([open(json!([])), open(json!([{ "app": "code" }, { "app": "foot", "path": "main.rs", "workspace": "2" }]))]);
+    h.read_as("revise");
+    let mut t = h.start("open proj").await;
+    let q = t.question().await;
+    assert!(q.summary.contains("the project ~/proj with editor") && q.preview.contains("on a free workspace") && q.preview.contains("a guess"), "{} {}", q.summary, q.preview);
+    h.reply(&t, &q, "use code and foot instead").await;
+    let q = t.question().await;
+    assert!(h.system.done.lock().unwrap().is_empty() && q.preview.contains("foot in ") && q.preview.contains("on workspace 2"), "{}", q.preview);
+    h.reply(&t, &q, "yes").await;
+    t.finish().await;
+    assert_eq!(*h.system.done.lock().unwrap(), ["open code proj Some(\"4\")", "open foot main.rs Some(\"2\")"]);
+    let known: Vec<Setup> = h.get("setups").await;
+    assert_eq!(known[0].places.iter().map(|p| p.app.as_str()).collect::<Vec<_>>(), ["code", "foot"]);
+    // Next time it is remembered, still checked, and "always" ends the checking.
+    h.script([open(json!([]))]);
+    h.read_as("always");
+    let mut t = h.start("open proj").await;
+    let q = t.question().await;
+    assert!(q.preview.contains("last time") && q.preview.contains("code"), "{}", q.preview);
+    h.reply(&t, &q, "yes, always").await;
+    t.finish().await;
+    h.script([open(json!([])), call("open_app", json!({ "app": "nope" })), call("move_window", json!({ "window": 7, "workspace": "3" }))]);
+    h.start("open proj").await.finish().await;
+    assert_eq!(h.system.done.lock().unwrap().len(), 7);
+    assert_eq!(h.undo().await, 200);
+    assert_eq!(h.system.done.lock().unwrap().last().unwrap(), "move 7 1");
 }
 
 /// From real use: this took three root commands, three passwords and six questions.

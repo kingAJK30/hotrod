@@ -2,8 +2,10 @@
 
 pub mod api;
 pub mod config;
+pub mod desktop;
 pub mod index;
 pub mod layer;
+pub mod meaning;
 pub mod model;
 pub mod sandbox;
 pub mod seccomp;

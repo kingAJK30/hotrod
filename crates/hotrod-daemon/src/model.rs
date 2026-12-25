@@ -9,6 +9,7 @@ use hotrod_core::model::{Message, Model, Reply, Request, Role, Sink, ToolCall};
 use serde_json::{Value, json};
 
 use crate::config::{ApiKind, ModelConfig};
+use crate::meaning::Meaning;
 
 pub struct Server {
     http: reqwest::Client,
@@ -167,6 +168,47 @@ impl Collector {
             self.reply.calls.push(ToolCall { id, name, arguments: serde_json::from_str(&arguments).unwrap_or(Value::Null) });
         }
         Ok(self.reply)
+    }
+}
+
+/// The small model for comparing texts, on the same server.
+pub struct Embedder {
+    pub server: std::sync::Arc<Server>,
+    pub model: String,
+}
+
+#[async_trait]
+impl Meaning for Embedder {
+    fn name(&self) -> &str {
+        &self.model
+    }
+
+    async fn numbers(&self, texts: &[String], question: bool) -> Result<Vec<Vec<f32>>> {
+        // This model was trained with these words in front. Others would only be confused by them.
+        let start = match (self.model.starts_with("nomic"), question) {
+            (true, true) => "search_query: ",
+            (true, false) => "search_document: ",
+            _ => "",
+        };
+        let input: Vec<String> = texts.iter().map(|t| format!("{start}{t}")).collect();
+        let s = &self.server;
+        let ollama = s.config.api == ApiKind::Ollama;
+        let mut body = json!({ "model": self.model, "input": input });
+        if ollama {
+            body["keep_alive"] = "2m".into();
+        }
+        let url = s.url(if ollama { "/api/embed" } else { "/v1/embeddings" });
+        let answer: Value = s.send(s.http.post(url).json(&body)).await?.json().await?;
+        let read = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_f64).map(|n| n as f32).collect::<Vec<f32>>();
+        let out: Vec<Vec<f32>> = if ollama {
+            answer["embeddings"].as_array().into_iter().flatten().map(read).collect()
+        } else {
+            answer["data"].as_array().into_iter().flatten().map(|d| read(&d["embedding"])).collect()
+        };
+        if out.len() != texts.len() || out.iter().any(Vec::is_empty) {
+            bail!("the model server gave no usable answer for {}", self.model);
+        }
+        Ok(out)
     }
 }
 

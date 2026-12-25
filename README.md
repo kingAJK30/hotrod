@@ -2,11 +2,11 @@
 
 A local-first AI agent for Linux desktops. You ask in plain language and it does the work, asking first when an action is risky. The model runs on your own computer.
 
-**Early days.** Hotrod can find and change files, close programs, run sandboxed commands, look at memory, services, logs and sound, look things up on a list of good websites and in the manuals on your computer, remember facts, and run a project's tests and builds, make git commits, and act as root with your password. It cannot yet open apps or see windows. See [the plan](docs/PLAN.md).
+**Early days.** Hotrod can find files by name, text or meaning, change them, open apps and whole projects, arrange windows in sway, close programs, run sandboxed commands, look at memory, services, logs and sound, look things up on a list of good websites and in the manuals on your computer, remember facts, and run a project's tests and builds, make git commits, and act as root with your password. See [the plan](docs/PLAN.md).
 
 ## Try it
 
-You need Linux with unprivileged user namespaces, [Ollama](https://ollama.com) with `ollama pull gemma4:12b`, and Nix.
+You need Linux with unprivileged user namespaces, [Ollama](https://ollama.com) with `ollama pull gemma4:12b` (and `nomic-embed-text` to find files by meaning), and Nix.
 
     nix build
     ./result/bin/hotrod-daemon        # in one terminal
@@ -31,6 +31,7 @@ All optional, in `~/.config/hotrod/config.toml`:
 
     [files]
     contents = true                  # index the text in documents, to find them by what they say
+    # meaning = "nomic-embed-text"    # the model for finding them by meaning; "" turns it off
 
     [web]
     search = true                    # whether Hotrod may search its list of websites
@@ -46,6 +47,7 @@ If the model server is on another computer, your requests and any files Hotrod r
 - Keys, password stores, browser profiles and files such as `.env` are hidden from it.
 - Code and config changes show the exact diff and wait for your yes. An unclear reply is never a yes. "Yes for this conversation" or "always" covers the whole project folder; `hotrod rules` lists and removes what you allowed.
 - It does not ask about what you just ordered by name ("close firefox"), or about files it made itself in this conversation.
+- Hotrod keeps which apps and project folders you used, and when, for 14 days, to guess how to open a project. Never window titles or contents. `hotrod history pause` stops it and `hotrod history clear` empties it.
 - The text index holds copies of your documents' text, in `~/.local/share/hotrod`, readable only by you.
 - Root commands need your yes and then your password, every time. They run outside the sandbox, and stopping the task does not stop them.
 - To look something up, Hotrod asks a fixed list of websites directly, such as Wikipedia, the Arch Wiki, Stack Overflow and BBC News, with no search company in between. The list is in [sites.rs](crates/hotrod-daemon/src/sites.rs). It shows the words and the sites first; "always" covers the whole list.

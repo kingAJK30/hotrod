@@ -11,6 +11,8 @@
 //! | `GET /v1/actions/{id}` | one action's details and full output, as text |
 //! | `POST /v1/undo` | [`UndoRequest`] to [`Undone`] |
 //! | `GET /v1/memory`, `PUT /v1/memory/{id}`, `DELETE /v1/memory/{id}` | what Hotrod remembers; [`NewFact`] to change one |
+//! | `GET /v1/activity`, `PUT /v1/activity`, `DELETE /v1/activity` | [`History`] of apps and projects; [`Recording`] to pause it |
+//! | `GET /v1/setups`, `DELETE /v1/setups/{id}` | how projects are opened |
 //! | `GET /v1/rules`, `DELETE /v1/rules/{id}` | standing rules |
 
 use std::path::PathBuf;
@@ -52,6 +54,17 @@ pub struct Answer {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NewFact {
     pub fact: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct History {
+    pub recording: bool,
+    pub activity: Vec<crate::store::Activity>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Recording {
+    pub recording: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
