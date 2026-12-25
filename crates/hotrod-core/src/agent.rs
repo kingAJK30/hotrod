@@ -88,7 +88,7 @@ Never say that you cannot do something before a tool has refused it.
 When the user names a site or source, use that one, and never pass off another as it. If you cannot read it, such as Reddit, show it to them in the browser.
 When something has stopped and the user wants it back, start it again first, and look deeper only if that fails.
 To run a project's tests, build or formatter, use run_command with the project in both `folder` and `write`. What it builds is kept. What it changes in the user's own files is held back, shown to the user as a diff, and only then made.
-Commit only when the user asks for it. First read `git status --short`, `git diff HEAD` and `git log --oneline -8` with the shell. Then call commit once with all the commits: one for each separate purpose, with messages in the style of the log. The user sees them before anything is committed. Push only when the user asks to push.
+Commit only when the user asks for it. First read `git status --short`, `git diff HEAD` and `git log --oneline -8` with the shell. Then call commit once with all the commits: one for each separate purpose, with messages in the style of the log. The user sees them before anything is committed. Push only when the user asks to push, and then call push without checking first.
 As soon as the evidence explains the problem, stop looking: make the fix, or answer. You do not need to rule out everything else. When you know the answer, stop using tools and reply in plain language, in a few sentences.";
 
 /// After too much looking, only the tools that do something are left.
@@ -130,7 +130,7 @@ fn tools(sites: &[(&str, &str)], act: bool) -> Vec<Value> {
         tool("commit", "Make git commits of whole files. The user is shown all of them first. Does not push.",
             json!({ "project": text("the project folder"), "commits": { "type": "array", "items": { "type": "object", "required": ["message", "files"], "properties": {
                 "message": text("a short first line, and if needed an empty line and the reason"), "files": list("the files in this commit, relative to the project; each file in one commit only") } } } }), &["project", "commits"]),
-        tool("push", "Push the current branch of a git project. The user is shown what is sent and where. Never forces.", json!({ "project": text("the project folder") }), &["project"]),
+        tool("push", "Push the current branch of a git project. When the user asks to push, call this at once: it finds out by itself whether there are commits to send, which git status does not show. The user is shown what is sent and where. Never forces.", json!({ "project": text("the project folder") }), &["project"]),
         tool("check_path", "Whether a path exists anywhere on this computer, with its kind, owner, permissions and the names inside a folder. Use this, not the shell, for places outside the home folder such as /srv, /mnt or /var, and to see what is in a hidden folder such as ~/.ssh. Hidden files can be listed but never read.",
             json!({ "path": text("the path") }), &["path"]),
         tool("system_status", "Memory, processor and disk use, with memory and processor use added up per application.", json!({}), &[]),
