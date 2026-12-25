@@ -168,7 +168,7 @@ Decided 2026-12-25: v1 should not depend on the terminal. Hotrod gets a graphica
 - **Behaviour:** the client keeps running hidden, so that it opens at once. Esc hides it and the task goes on, with a notification when it ends or needs an answer. It gets out of the way of password prompts and of apps it opens.
 
 1. **One chat with bookmarks. Built 2026-12-25.** See [ADR 18](adr/0018-one-chat-with-bookmarks.md).
-2. **The overlay. Built 2026-12-25**, tested in a sway without a screen and in a desktop without layer shell, to be tried by the user before going on. Chat, bookmarks, search, approvals with buttons, diffs, undo, stopping, and notifications.
+2. **The overlay. Built 2026-12-25**, tested in a sway without a screen and in a desktop without layer shell, to be tried by the user before going on. Chat, bookmarks, search, approvals with buttons, diffs, undo, stopping, and notifications. Its own look instead of GNOME's: monospace, one column with marks in the margin, no boxes, and one accent colour from the theme.
 3. **The rest:** a page with everything Hotrod did, settings, and help on the first start.
 4. **Installing:** a menu entry, the NixOS and Home Manager modules, and other distributions. Tested on sway, KDE and GNOME.
 

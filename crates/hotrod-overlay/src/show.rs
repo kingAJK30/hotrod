@@ -71,6 +71,8 @@ fn view(tall: i32, gutter: usize) -> (gtk::ScrolledWindow, gtk::TextBuffer) {
     // A text view only knows its height once it has its width, so what is shown of it is settled then. Asking for its
     // natural height instead cuts it off after a few lines, which must not happen to something the user approves.
     let weak = scroll.downgrade();
+    // Lines are measured little by little, so the height is looked at again for a few frames.
+    let looks = std::cell::Cell::new(0);
     text.add_tick_callback(move |text, _| {
         let Some(scroll) = weak.upgrade() else { return glib::ControlFlow::Break };
         if text.width() <= 0 {
@@ -83,8 +85,15 @@ fn view(tall: i32, gutter: usize) -> (gtk::ScrolledWindow, gtk::TextBuffer) {
             return glib::ControlFlow::Continue;
         }
         let end = text.iter_location(&text.buffer().end_iter());
-        scroll.set_min_content_height((end.y() + end.height() + text.top_margin() + text.bottom_margin()).min(tall));
-        glib::ControlFlow::Break
+        let at = scroll.vadjustment();
+        // While something is still out of sight, the scrolled height is the better measure.
+        let hidden = if at.upper() > at.page_size() { at.upper().ceil() as i32 } else { 0 };
+        let height = (end.y() + end.height() + text.top_margin() + text.bottom_margin()).max(hidden).max(scroll.min_content_height()).min(tall);
+        if scroll.min_content_height() != height {
+            scroll.set_min_content_height(height);
+        }
+        looks.set(looks.get() + 1);
+        if looks.get() < 12 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
     });
     scroll.add_css_class("code");
     scroll.set_overflow(gtk::Overflow::Hidden);

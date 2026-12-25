@@ -3,7 +3,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
+use gtk::glib;
 use gtk::prelude::*;
 use hotrod_client::diff::is_diff;
 use hotrod_client::{short, understood};
@@ -39,13 +41,13 @@ struct Asked {
     id: u64,
     card: gtk::Box,
     summary: String,
-    /// The first button.
-    yes: gtk::Button,
+    /// With the key that presses each while one of them is selected.
+    buttons: Vec<(char, gtk::Button)>,
 }
 
 /// The line that shows an action.
 struct Action {
-    icon: gtk::Image,
+    mark: gtk::Label,
     undo: gtk::Button,
     details: gtk::ToggleButton,
     row: gtk::Box,
@@ -58,6 +60,27 @@ fn horizontal(space: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, space)
 }
 
+/// Three characters that swell one after the other.
+fn ramp() -> gtk::Label {
+    let l = label("...", &["ramp"]);
+    l.set_wrap(false);
+    // It only runs while it can be seen, and not for people who turned animations off.
+    l.connect_map(|l| {
+        if !l.settings().is_gtk_enable_animations() {
+            return;
+        }
+        const RAMP: &[u8] = b" .:-=+*#%@%#*+=-:. ";
+        let (weak, mut step) = (l.downgrade(), RAMP.len());
+        glib::timeout_add_local(Duration::from_millis(90), move || {
+            let Some(l) = weak.upgrade().filter(|l| l.is_mapped()) else { return glib::ControlFlow::Break };
+            step += 1;
+            l.set_label(&(0..3).map(|i| char::from(RAMP[(step - i * 3) % RAMP.len()])).collect::<String>());
+            glib::ControlFlow::Continue
+        });
+    });
+    l
+}
+
 impl Turn {
     pub fn new(app: &Rc<App>, task: i64, subject: i64, prompt: &str) -> Rc<Self> {
         let widget = vertical(10);
@@ -65,26 +88,31 @@ impl Turn {
         divider.add_css_class("subject");
         let divider_name = label("", &["caption-heading"]);
         let line = || gtk::Separator::builder().hexpand(true).valign(gtk::Align::Center).build();
-        divider.append(&line());
+        divider_name.set_wrap(false);
         divider.append(&divider_name);
         divider.append(&line());
         divider.set_visible(false);
         widget.append(&divider);
 
         let said = horizontal(4);
-        said.set_halign(gtk::Align::End);
+        said.add_css_class("mine");
         let mark = gtk::Button::builder().icon_name("user-bookmarks-symbolic").tooltip_text("Something new starts here").valign(gtk::Align::Center).css_classes(["flat", "circular", "quiet"]).focusable(false).build();
         let bubble = label(&printable(prompt), &["said"]);
         bubble.set_selectable(true);
         bubble.set_focusable(false);
-        said.append(&mark);
+        bubble.set_hexpand(true);
+        let marker = label(">", &["marker"]);
+        marker.set_valign(gtk::Align::Start);
+        said.append(&marker);
         said.append(&bubble);
+        said.append(&mark);
         widget.append(&said);
 
         let body = vertical(8);
+        body.add_css_class("body");
         widget.append(&body);
         let status = horizontal(8);
-        status.append(&adw::Spinner::new());
+        status.append(&ramp());
         let status_text = label("", &["dim-label"]);
         status.append(&status_text);
         status.set_visible(false);
@@ -109,9 +137,9 @@ impl Turn {
         for a in &t.actions {
             this.add_action(a.id, &a.summary, None);
             let state = match a.status.as_str() {
-                "done" => "object-select-symbolic",
-                "undone" => "edit-undo-symbolic",
-                _ => "window-close-symbolic",
+                "done" => "✓",
+                "undone" => "↶",
+                _ => "✗",
             };
             this.finish_action(a.id, state, a.can_undo);
         }
@@ -129,7 +157,7 @@ impl Turn {
             "step_limit" | "time_limit" => "I reached my limit for one task.",
             _ => return,
         };
-        self.body.append(&label(text, &["dim-label"]));
+        self.body.append(&label(text, &["dim-label", "aside"]));
     }
 
     pub fn show_subject(&self, title: Option<&str>) {
@@ -139,6 +167,7 @@ impl Turn {
 
     fn passage(&self) -> gtk::Box {
         let b = vertical(10);
+        b.add_css_class("answer");
         self.body.append(&b);
         b
     }
@@ -177,9 +206,9 @@ impl Turn {
                 self.wait("Running");
             }
             Event::ActionFinished { action, ok, result, can_undo } => {
-                self.finish_action(action, if ok { "object-select-symbolic" } else { "window-close-symbolic" }, can_undo);
+                self.finish_action(action, if ok { "✓" } else { "✗" }, can_undo);
                 if !ok {
-                    self.body.append(&label(&printable(&result), &["dim-label"]));
+                    self.body.append(&label(&printable(&result), &["dim-label", "aside"]));
                 }
             }
             Event::Notice { text } => self.body.append(&label(&printable(&text), &["notice"])),
@@ -190,8 +219,9 @@ impl Turn {
             Event::Answered { verdict, .. } => {
                 if let Some(q) = self.question.take() {
                     self.body.remove(&q.card);
-                    if let Some(text) = understood(&verdict) {
-                        self.body.append(&label(&format!("{}. You said: {text}", q.summary), &["dim-label"]));
+                    // After a plain yes, the step that follows says enough.
+                    if let Some(text) = understood(&verdict).filter(|_| verdict != "once") {
+                        self.body.append(&label(&format!("{}. You said: {text}", q.summary), &["dim-label", "aside"]));
                     }
                 }
                 self.wait("Working");
@@ -224,14 +254,24 @@ impl Turn {
 
     /// Move to the buttons of the open question.
     pub fn focus_question(&self) -> bool {
-        self.question.borrow().as_ref().is_some_and(|q| q.yes.grab_focus())
+        self.question.borrow().as_ref().is_some_and(|q| q.buttons.first().is_some_and(|(_, b)| b.grab_focus()))
+    }
+
+    /// Press a button by its key. Only counts while the buttons are selected, so that typing never approves anything.
+    pub fn press(&self, key: char) -> bool {
+        let button = self.question.borrow().as_ref().filter(|q| q.buttons.iter().any(|(_, b)| b.has_focus())).and_then(|q| q.buttons.iter().find(|(k, _)| *k == key).map(|(_, b)| b.clone()));
+        button.inspect(|b| b.emit_clicked()).is_some()
     }
 
     fn add_action(self: &Rc<Self>, id: i64, summary: &str, diff: Option<String>) {
         let row = vertical(6);
+        row.add_css_class("done");
         let line = horizontal(8);
-        let icon = gtk::Image::from_icon_name("content-loading-symbolic");
-        icon.add_css_class("dim-label");
+        line.add_css_class("step");
+        // Text, because icons depend on the theme.
+        let mark = label("·", &["dim-label", "mark"]);
+        mark.set_wrap(false);
+        mark.set_valign(gtk::Align::Start);
         let text = label(&printable(&short(summary)), &["dim-label"]);
         text.set_hexpand(true);
         let button = |b: &gtk::Button| {
@@ -245,7 +285,7 @@ impl Turn {
         let details = gtk::ToggleButton::with_label("Details");
         button(details.upcast_ref());
         details.set_visible(false);
-        for w in [icon.upcast_ref::<gtk::Widget>(), text.upcast_ref(), undo.upcast_ref(), details.upcast_ref()] {
+        for w in [mark.upcast_ref::<gtk::Widget>(), text.upcast_ref(), undo.upcast_ref(), details.upcast_ref()] {
             line.append(w);
         }
         row.append(&line);
@@ -262,7 +302,7 @@ impl Turn {
                 app.undo(id, move |done| match done {
                     Ok(()) => {
                         b.set_visible(false);
-                        t.set_icon(id, "edit-undo-symbolic");
+                        t.set_mark(id, "↶");
                     }
                     Err(e) => {
                         b.set_sensitive(true);
@@ -276,6 +316,8 @@ impl Turn {
         details.connect_toggled(move |b| {
             let Some(t) = turn.upgrade() else { return };
             let Some(app) = t.app.upgrade() else { return };
+            // The line that was clicked stays where it is.
+            app.stay();
             if let Some(w) = &*shown.borrow() {
                 w.set_visible(b.is_active());
                 return;
@@ -289,17 +331,17 @@ impl Turn {
                 }
             });
         });
-        self.actions.borrow_mut().insert(id, Action { icon, undo, details, row });
+        self.actions.borrow_mut().insert(id, Action { mark, undo, details, row });
     }
 
-    fn set_icon(&self, id: i64, name: &str) {
+    fn set_mark(&self, id: i64, mark: &str) {
         if let Some(a) = self.actions.borrow().get(&id) {
-            a.icon.set_icon_name(Some(name));
+            a.mark.set_label(mark);
         }
     }
 
-    fn finish_action(&self, id: i64, icon: &str, can_undo: bool) {
-        self.set_icon(id, icon);
+    fn finish_action(&self, id: i64, mark: &str, can_undo: bool) {
+        self.set_mark(id, mark);
         if let Some(a) = self.actions.borrow().get(&id) {
             a.undo.set_visible(can_undo);
             a.details.set_visible(true);
@@ -320,20 +362,24 @@ impl Turn {
         if !q.preview.trim().is_empty() {
             card.append(&preview(&q.preview, 300));
         }
-        let mut offers = vec![("Yes", Choice::Once)];
+        let mut offers = vec![("Yes", 'y', Choice::Once)];
         if q.widest >= Scope::Task {
-            offers.push(("Yes, for this subject", Choice::Subject));
+            offers.push(("Yes, for this subject", 's', Choice::Subject));
         }
         if q.widest == Scope::Always {
-            offers.push(("Always", Choice::Always));
+            offers.push(("Always", 'a', Choice::Always));
         }
-        offers.push(("No", Choice::No));
-        let row = horizontal(6);
-        for (name, choice) in offers {
-            let b = gtk::Button::with_label(name);
-            if choice == Choice::Once {
-                b.add_css_class(if q.risk >= Risk::Irreversible { "destructive-action" } else { "suggested-action" });
-            }
+        offers.push(("No", 'n', Choice::No));
+        let row = horizontal(0);
+        row.add_css_class("choices");
+        row.set_halign(gtk::Align::Start);
+        let mut buttons = Vec::new();
+        for (name, key, choice) in offers {
+            let content = horizontal(8);
+            content.append(&label(name, &[]));
+            content.append(&label(&key.to_string(), &["key"]));
+            let b = gtk::Button::builder().child(&content).build();
+            b.update_property(&[gtk::accessible::Property::Label(name)]);
             let (turn, id) = (Rc::downgrade(self), q.question);
             b.connect_clicked(move |b| {
                 if let Some(t) = turn.upgrade() && let Some(app) = t.app.upgrade() {
@@ -344,13 +390,13 @@ impl Turn {
                 }
             });
             row.append(&b);
+            buttons.push((key, b));
         }
         card.append(&row);
         if !q.covers.is_empty() {
             card.append(&label(&format!("A wider yes covers {}.", printable(&q.covers)), &["caption", "dim-label"]));
         }
         self.body.append(&card);
-        let yes = row.first_child().and_downcast::<gtk::Button>().expect("there is always a yes");
-        self.question.replace(Some(Asked { id: q.question, card, summary: printable(&short(&q.summary)), yes }));
+        self.question.replace(Some(Asked { id: q.question, card, summary: printable(&short(&q.summary)), buttons }));
     }
 }

@@ -100,6 +100,9 @@ pub struct PushPlan {
     pub overview: String,
 }
 
+/// What [`System::root`] answers when nothing was run, because the prompt was closed, left alone or got a wrong password.
+pub const NO_PASSWORD: &str = "The password was not given, so nothing was run.";
+
 #[async_trait]
 pub trait System: Send + Sync {
     /// The operating system and the time, for the model.

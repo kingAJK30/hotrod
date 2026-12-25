@@ -9,13 +9,15 @@ Type `hotrod` to talk, or `hotrod "your request"` for one thing. Both are the sa
     exec hotrod-overlay --background
     bindsym $mod+a exec hotrod-overlay
 
-The first line starts it hidden, so that it opens at once later. On GNOME, which does not let programs lie over others, it is a small window instead.
+The first line starts it hidden, so that it opens at once later. It takes its colours from your GTK theme if that sets any, such as with Stylix.
+
+On GNOME, which does not let programs lie over others, it is a small window instead.
 
 | Key | |
 |---|---|
 | Enter | send; Shift+Enter starts a new line |
 | Esc | hide it. What it is doing goes on, and a notification comes when it is done or needs an answer |
-| Tab | to the buttons of an open question. You can also just type your answer |
+| Tab | to the buttons of an open question, where y, s, a and n press them. You can also just type your answer |
 | Ctrl+B | bookmarks and search |
 | Page Up, or Up in the empty bar | read what was said before |
 

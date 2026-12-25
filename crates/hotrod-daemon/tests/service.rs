@@ -101,6 +101,9 @@ impl System for Pretend {
     }
     async fn root(&self, command: &str, waiting: &(dyn Fn(u32) + Send + Sync)) -> anyhow::Result<Output> {
         waiting(1);
+        if command.contains("no-password") {
+            return Ok(Output { text: hotrod_core::system::NO_PASSWORD.into(), code: Some(1), timed_out: false });
+        }
         self.done.lock().unwrap().push(format!("root {command}"));
         Ok(Output { text: "ok".into(), code: Some(0), timed_out: false })
     }
@@ -994,4 +997,18 @@ async fn a_correction_is_not_reported_as_done_without_doing_it() {
     h.press(&t, &q, Choice::Once).await;
     assert_eq!(t.finish().await.1, "Now it is done.");
     assert_eq!(h.text("proj/main.rs"), "one\nzwei\n");
+}
+
+/// From real use: closing the password prompt led to the same question again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_password_prompt_counts_as_a_no() {
+    let h = hotrod().await;
+    let root = |c: &str| call("run_as_root", json!({ "command": c, "reason": "" }));
+    h.script([root("ls no-password"), root("ls /root")]);
+    let mut t = h.start("x").await;
+    let q = t.question().await;
+    h.press(&t, &q, Choice::Once).await;
+    t.finish().await;
+    assert!(h.model.results.lock().unwrap()[0].contains("password was not given") && h.last_result().contains("already said no"));
+    assert!(h.system.done.lock().unwrap().is_empty());
 }

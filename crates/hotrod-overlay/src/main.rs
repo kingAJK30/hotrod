@@ -35,14 +35,21 @@ fn main() -> glib::ExitCode {
             return if args == ["--help"] { glib::ExitCode::SUCCESS } else { glib::ExitCode::FAILURE };
         }
     };
+    // Notifications carry it.
+    glib::set_application_name("Hotrod");
     let gtk_app = adw::Application::builder().application_id("io.github.kingajk30.Hotrod").build();
     let held: Rc<RefCell<Option<Kept>>> = Rc::default();
     gtk_app.connect_startup(|_| {
-        let css = gtk::CssProvider::new();
+        let Some(display) = gdk::Display::default() else { return };
+        let (css, colors) = (gtk::CssProvider::new(), gtk::CssProvider::new());
         css.load_from_string(include_str!("style.css"));
-        if let Some(d) = gdk::Display::default() {
-            gtk::style_context_add_provider_for_display(&d, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        for c in [&css, &colors] {
+            gtk::style_context_add_provider_for_display(&display, c, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
+        let color = move |s: &adw::StyleManager| colors.load_from_string(if s.is_dark() { include_str!("dark.css") } else { include_str!("light.css") });
+        let style = adw::StyleManager::default();
+        color(&style);
+        style.connect_dark_notify(color);
     });
     gtk_app.connect_activate(move |a| {
         let mut held = held.borrow_mut();

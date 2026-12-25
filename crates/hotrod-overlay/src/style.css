@@ -1,29 +1,64 @@
 window.overlay { background: none; }
-.panel {
-  background-color: @window_bg_color;
-  color: @window_fg_color;
-  border-radius: 16px;
-  border: 1px solid alpha(@window_fg_color, 0.15);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
-}
-.chat { padding: 18px 20px 6px 20px; }
-.said { background-color: alpha(@window_fg_color, 0.08); border-radius: 14px; padding: 8px 14px; }
-.subject { margin-top: 10px; opacity: 0.7; }
-.code { background-color: alpha(@window_fg_color, 0.05); border-radius: 10px; }
-.code textview, .code textview text { background: none; }
-.table { padding: 4px 0; }
-.question { background-color: alpha(@window_fg_color, 0.04); border: 1px solid alpha(@window_fg_color, 0.25); border-radius: 14px; padding: 14px; }
-.question.grave { border-color: #d9534f; }
-.question button:focus { outline: 3px solid @window_fg_color; outline-offset: 2px; }
-.risk { opacity: 0.7; }
-.question.grave .risk { color: #d9534f; opacity: 1; font-weight: bold; }
-.notice { color: alpha(@window_fg_color, 0.8); border-left: 3px solid @warning_bg_color; padding-left: 10px; }
-.input { padding: 10px 10px 10px 20px; }
-.input textview, .input textview text { background: none; font-size: 1.1em; }
-.hint { font-size: 1.1em; opacity: 0.5; }
-.chip { background-color: alpha(@window_fg_color, 0.08); border-radius: 99px; padding: 0 4px 0 12px; margin: 8px 18px 0 18px; }
-button.small { min-height: 0; padding: 0 8px; font-size: 0.85em; font-weight: normal; }
-button.quiet { opacity: 0.25; }
-button.quiet:hover { opacity: 1; }
+.panel { background-color: @window_bg_color; color: @window_fg_color; }
+.panel button { background: none; box-shadow: none; border: none; min-height: 0; min-width: 0; font-weight: normal; color: inherit; }
+.panel button image { -gtk-icon-size: 14px; }
+.code textview, .code textview text, .input textview, .input textview text { background: none; }
 .bookmarks { background: none; }
-.bookmarks row { border-radius: 10px; padding: 8px 10px; }
+.marker { color: @accent_color; font-weight: bold; margin-right: 6px; }
+.quiet { opacity: 0; }
+.mine:hover .quiet { opacity: 0.6; }
+.mine .quiet:hover { opacity: 1; }
+.step button.small { opacity: 0; font-size: 0.85em; padding: 0 6px; transition: opacity 120ms; }
+.step:hover button.small, .step button.small:focus { opacity: 0.8; }
+.step button.small:hover { opacity: 1; color: @accent_color; }
+.hint { opacity: 0.45; }
+.key { opacity: 0.5; font-family: monospace; font-size: 0.85em; }
+.grave .risk { color: #e5534b; }
+.heading, .caption-heading { font-weight: bold; }
+.panel, .panel label, .panel textview, .panel button, .panel entry { font-family: monospace; font-size: 10.5pt; }
+.panel { border-radius: 8px; border: 1px solid alpha(@window_fg_color, 0.13); box-shadow: 0 16px 50px rgba(0,0,0,0.4); }
+.input { padding: 16px 18px 16px 24px; }
+.input .marker { margin-right: 6px; }
+.input button { opacity: 0.6; }
+.input button:hover { opacity: 1; }
+.chat { padding: 20px 24px 6px 24px; }
+.subject { margin-top: 6px; margin-bottom: 2px; }
+.panel .subject label { font-size: 0.85em; font-weight: normal; color: @accent_color; }
+.subject separator { background: alpha(@window_fg_color, 0.12); min-height: 1px; }
+.mine .marker { margin-right: 8px; }
+.mine label.said { font-weight: bold; }
+.answer, .aside { margin-left: 20px; }
+.step .mark { min-width: 12px; }
+.panel .step label { font-size: 0.92em; }
+.code { background: alpha(@window_fg_color, 0.045); border-radius: 5px; }
+.panel .code textview { font-size: 0.95em; }
+.question { margin-left: 5px; padding: 2px 0 2px 13px; border-left: 2px solid @accent_color; }
+.question.grave { border-color: #e5534b; }
+.panel .question .risk, .panel .question .caption { font-size: 0.85em; opacity: 0.6; }
+.panel .question.grave .risk { opacity: 1; }
+.question .code { background: none; }
+.question .code textview { margin-left: -10px; }
+.choices { margin-left: -10px; }
+.choices button { padding: 4px 10px; border-radius: 5px; }
+.choices button:hover { background: alpha(@window_fg_color, 0.1); }
+.choices button:focus { background: @accent_color; color: @window_bg_color; outline: none; }
+.choices button:focus .key { opacity: 0.75; }
+.ramp { color: @accent_color; }
+.notice { border-left: 2px solid alpha(@accent_color, 0.6); padding-left: 10px; }
+.chip { padding: 0 6px 0 44px; color: @accent_color; }
+.panel .bookmarks row { padding: 8px 10px; border-radius: 5px; }
+.panel .bookmarks row:hover, .panel .bookmarks row:focus { background: alpha(@window_fg_color, 0.06); outline: none; }
+.panel .bookmarks .caption { font-size: 0.85em; }
+.panel .bookmarks row button { opacity: 0; padding: 2px 8px; }
+.panel .bookmarks row:hover button, .panel .bookmarks row button:focus, .panel .bookmarks row:focus button { opacity: 0.8; }
+.panel entry.search { background: none; box-shadow: none; outline: none; border: none; padding: 4px 10px; font-size: 11pt; }
+.panel .bookmarks row .tools button { opacity: 0.8; }
+.panel .bookmarks row button:hover { opacity: 1; color: @accent_color; }
+.panel button.destructive-action, .panel .bookmarks row button.destructive-action:hover { color: #e5534b; opacity: 1; }
+.done .code { margin-left: 20px; }
+.body > .notice { margin-left: 5px; padding-left: 13px; }
+.panel button:focus-visible, .panel entry:focus-within { outline-color: alpha(@accent_color, 0.7); }
+.grave .choices button:focus { background: #c9423b; color: white; }
+
+@keyframes appear { from { opacity: 0; transform: translateY(-8px); } }
+.panel.opening { animation: appear 130ms cubic-bezier(0.16, 1, 0.3, 1); }

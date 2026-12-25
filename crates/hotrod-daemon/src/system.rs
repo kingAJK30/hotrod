@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use hotrod_core::command::Output;
-use hotrod_core::system::{AudioChange, AudioDevice, Place, Probe, PushPlan, ServiceVerb, System, Window, web_host};
+use hotrod_core::system::{NO_PASSWORD, AudioChange, AudioDevice, Place, Probe, PushPlan, ServiceVerb, System, Window, web_host};
 use regex::Regex;
 use reqwest::Url;
 use tokio::io::AsyncWriteExt;
@@ -38,6 +38,8 @@ const LOG_LINES: usize = 120;
 const NO_LINES: &str = "No matching log lines.";
 const MAX_PAGE: usize = 3 * 1024 * 1024;
 const ROOT_LIMIT: Duration = Duration::from_secs(600);
+/// How long a password prompt stays open.
+const PASSWORD_LIMIT: Duration = Duration::from_secs(300);
 
 impl Desktop {
     pub fn new(home: PathBuf, web: WebConfig, index: Arc<Index>) -> Result<Self> {
@@ -228,11 +230,22 @@ impl System for Desktop {
         cmd.arg(&bash).args(["-c", command]);
         cmd.env("PATH", crate::sandbox::search_path());
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
-        waiting(child.id().context("the command ended early")?);
+        let id = child.id().context("the command ended early")?;
+        waiting(id);
         tokio::time::sleep(Duration::from_millis(700)).await;
+        // systemd gives up on the password after 25 seconds, so it is asked for here first, which has no such limit. The
+        // permission is for this one process, which then becomes systemd-run.
+        let ask = Command::new("pkcheck").env("PATH", crate::sandbox::search_path()).args(["--action-id", "org.freedesktop.systemd1.manage-units", "--allow-user-interaction", "--process", &id.to_string()])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).status();
+        match tokio::time::timeout(PASSWORD_LIMIT, ask).await {
+            Ok(Ok(s)) if !s.success() => return Ok(Output { text: NO_PASSWORD.into(), code: s.code(), timed_out: false }),
+            Err(_) => return Ok(Output { text: NO_PASSWORD.into(), code: Some(1), timed_out: false }),
+            // Without pkcheck, systemd asks.
+            _ => {}
+        }
         child.stdin.take().context("no input")?.write_all(b"\n").await?;
-        // Some extra time for typing the password.
-        let out = tokio::time::timeout(ROOT_LIMIT + Duration::from_secs(120), child.wait_with_output()).await;
+        // Some extra time in case systemd asks after all.
+        let out = tokio::time::timeout(ROOT_LIMIT + Duration::from_secs(60), child.wait_with_output()).await;
         // systemd remembers the password for a few minutes. Hotrod promises to ask for every command.
         let _ = run("pkcheck", &["--revoke-temp"]).await;
         Ok(match out {

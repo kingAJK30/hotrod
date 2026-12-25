@@ -35,6 +35,14 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_tty_matches("1", "exit code [1-9]", timeout=120)
         machine.fail("test -e /root/two")
 
+    with subtest("there is time to type the password"):
+        ask("touch /root/slow", ("Your answer", "yes"))
+        machine.wait_until_tty_matches("1", "Password")
+        machine.sleep(45)
+        machine.send_chars("hunter2\n")
+        machine.wait_until_succeeds("test -e /root/slow", timeout=30)
+        machine.sleep(3)
+
     with subtest("without a yes there is no password prompt"):
         ask("touch /root/three", ("Your answer", "no"))
         machine.wait_until_tty_matches("1", "RESULT The user was shown")

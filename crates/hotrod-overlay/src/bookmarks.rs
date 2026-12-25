@@ -130,6 +130,7 @@ impl Bookmarks {
         let all = gtk::Box::new(gtk::Orientation::Vertical, 8);
         all.append(&line);
         let tools = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        tools.add_css_class("tools");
         let name = gtk::Entry::builder().text(&s.title).hexpand(true).tooltip_text("Enter renames it").build();
         let remove = gtk::Button::builder().label("Remove bookmark").tooltip_text("What was said joins the subject before it").css_classes(["flat"]).build();
         let delete = gtk::Button::builder().label("Delete").tooltip_text("Also delete what was said and done").css_classes(["flat"]).build();

@@ -5,5 +5,6 @@
 ## Consequences
 
 - systemd would accept the same password again for a few minutes, so Hotrod asks polkit to forget it after every command.
+- systemd gives up on a password after 25 seconds, so Hotrod asks polkit itself first, for the one process that then becomes `systemd-run`. The prompt stays open for five minutes. Closing it counts as a no.
 - The password prompt describes managing services in general. The exact command is what Hotrod shows just before it.
 - Root commands run outside the sandbox. Stopping the task does not stop one that has started; it ends by itself after 10 minutes at most.

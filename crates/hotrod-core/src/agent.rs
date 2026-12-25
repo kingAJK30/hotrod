@@ -19,7 +19,7 @@ use crate::model::{Cleaner, Message, Model, Reply, Request, Role};
 use crate::policy::{Known, Ruling, judge};
 use crate::store::{Activity, Belongs, Store, Turn as Earlier};
 use crate::subject;
-use crate::system::{AudioChange, AudioDevice, Place, Probe, PushPlan, ServiceVerb, System, names_device, ordered, web_host};
+use crate::system::{NO_PASSWORD, AudioChange, AudioDevice, Place, Probe, PushPlan, ServiceVerb, System, names_device, ordered, web_host};
 use crate::task::{Choice, Event, Question, Said, Stop, Task};
 
 pub struct Agent {
@@ -1020,6 +1020,11 @@ impl Run<'_> {
             self.task.emit(Event::Notice { text: format!("Saved as a standing rule: {covers}. `hotrod rules` lists and removes them.") });
         }
 
+        // Closing the password prompt is as good as a no. The second text is systemd's, where it did the asking.
+        if !ok && matches!(action, Action::Root { .. }) && [NO_PASSWORD, "Failed to start transient service unit"].iter().any(|s| output.trim_start().starts_with(s)) {
+            self.refused.insert(subject(&action));
+            return Ok(format!("{} That is the user's choice. Do not ask for root again. Tell them in one short sentence that it was not run.", output.trim()));
+        }
         let mut out = if output.is_empty() { result } else { format!("{output}\n[{result}]") };
         out = clip(&out, MAX_RESULT);
         if !ok {

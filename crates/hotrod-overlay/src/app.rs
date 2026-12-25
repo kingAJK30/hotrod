@@ -34,6 +34,7 @@ pub struct App {
     /// Whether the desktop lets it lie over everything else.
     layered: bool,
     panel: gtk::Box,
+    drawer: gtk::Revealer,
     pages: gtk::Stack,
     scroll: gtk::ScrolledWindow,
     chat: gtk::Box,
@@ -88,10 +89,12 @@ impl App {
         chat.add_css_class("chat");
         let scroll = gtk::ScrolledWindow::builder().child(&chat).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).build();
         let bookmarks = Bookmarks::new();
-        let pages = gtk::Stack::builder().vhomogeneous(false).visible(false).build();
+        let pages = gtk::Stack::builder().vhomogeneous(false).build();
         pages.add_named(&scroll, Some("chat"));
         pages.add_named(&bookmarks.widget, Some("bookmarks"));
-        panel.append(&pages);
+        // The bar grows into the chat instead of jumping.
+        let drawer = gtk::Revealer::builder().child(&pages).transition_duration(140).build();
+        panel.append(&drawer);
 
         let chip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         chip.add_css_class("chip");
@@ -118,11 +121,12 @@ impl App {
         let stop = gtk::Button::builder().icon_name("media-playback-stop-symbolic").css_classes(["flat", "circular"]).tooltip_text("Stop").valign(gtk::Align::End).visible(false).build();
         let menu = gtk::Button::builder().icon_name("open-menu-symbolic").css_classes(["flat", "circular"]).tooltip_text("Bookmarks and search (Ctrl+B)").valign(gtk::Align::End).build();
         [field.upcast_ref::<gtk::Widget>(), stop.upcast_ref(), menu.upcast_ref()].into_iter().for_each(|w| bar.append(w));
+        bar.prepend(&label(">", &["marker"]));
         panel.append(&bar);
         window.set_child(Some(&panel));
 
         let this = Rc::new(Self {
-            link, app: app.clone(), window, layered, panel, pages, scroll, chat, input, hint, chip, chip_text, stop, bookmarks, turns: RefCell::default(), subjects: RefCell::default(),
+            link, app: app.clone(), window, layered, panel, drawer, pages, scroll, chat, input, hint, chip, chip_text, stop, bookmarks, turns: RefCell::default(), subjects: RefCell::default(),
             running: RefCell::default(), next: RefCell::default(), follow: Cell::new(true), size: Cell::default(), loading: Cell::new(false), made_room: Cell::new(false),
         });
         this.bookmarks.connect(&this);
@@ -204,6 +208,11 @@ impl App {
         }));
     }
 
+    /// Do not follow what is added at the end for now.
+    pub fn stay(&self) {
+        self.follow.set(false);
+    }
+
     /// Scroll to the end, once the new sizes are settled.
     fn to_end(self: &Rc<Self>) {
         let this = Rc::downgrade(self);
@@ -236,7 +245,8 @@ impl App {
                     self.window.set_focus_visible(true);
                 }
             }
-            gdk::Key::Up if typing && self.typed().is_empty() && !self.pages.is_visible() => self.show_chat(),
+            _ if !ctrl && !typing && key.to_unicode().is_some_and(|k| self.press(k)) => {}
+            gdk::Key::Up if typing && self.typed().is_empty() && !self.drawer.reveals_child() => self.show_chat(),
             gdk::Key::Page_Up | gdk::Key::Page_Down if typing => {
                 self.show_chat();
                 let a = self.scroll.vadjustment();
@@ -251,6 +261,12 @@ impl App {
             _ => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
+    }
+
+    fn press(&self, key: char) -> bool {
+        // Pressing answers the question, which changes the chat.
+        let turns = self.turns.borrow().clone();
+        turns.iter().any(|t| t.press(key))
     }
 
     /// Place the panel and limit it to the height of the screen.
@@ -296,7 +312,8 @@ impl App {
         self.fit_input();
         self.follow.set(true);
         self.show_page("chat");
-        self.pages.set_visible(self.is_recent());
+        self.drawer.set_reveal_child(self.is_recent());
+        self.panel.add_css_class("opening");
         self.window.present();
         self.to_end();
         self.input.grab_focus();
@@ -304,6 +321,7 @@ impl App {
     }
 
     pub fn hide(&self) {
+        self.panel.remove_css_class("opening");
         self.window.set_visible(false);
     }
 
@@ -315,7 +333,7 @@ impl App {
     }
 
     fn on_bookmarks(&self) -> bool {
-        self.pages.is_visible() && self.pages.visible_child_name().as_deref() == Some("bookmarks")
+        self.drawer.reveals_child() && self.pages.visible_child_name().as_deref() == Some("bookmarks")
     }
 
     fn show_page(&self, name: &str) {
@@ -326,7 +344,7 @@ impl App {
 
     pub fn show_chat(&self) {
         self.show_page("chat");
-        self.pages.set_visible(!self.turns.borrow().is_empty());
+        self.drawer.set_reveal_child(!self.turns.borrow().is_empty());
         self.input.grab_focus();
     }
 
@@ -335,7 +353,7 @@ impl App {
             return self.show_chat();
         }
         self.show_page("bookmarks");
-        self.pages.set_visible(true);
+        self.drawer.set_reveal_child(true);
         self.bookmarks.open(self);
     }
 
@@ -401,7 +419,7 @@ impl App {
         let l = label(&printable(text), &["notice"]);
         self.chat.append(&l);
         self.show_page("chat");
-        self.pages.set_visible(true);
+        self.drawer.set_reveal_child(true);
         self.input.grab_focus();
         let chat = self.chat.clone();
         glib::timeout_add_local_once(Duration::from_secs(20), move || {
@@ -521,14 +539,15 @@ impl App {
                 turn.show_subject((before != Some(*id)).then_some(title.as_str()));
             }
             // These come up behind the overlay, which also holds the keyboard.
-            Event::ActionStarted { opens: true, .. } | Event::Password { .. } if self.layered && self.window.is_visible() => {
+            Event::ActionStarted { opens: true, .. } if self.layered && self.window.is_visible() => {
                 self.hide();
                 self.made_room.set(true);
             }
-            Event::Question(q) if !self.window.is_visible() => self.notify("Hotrod needs your answer", &q.summary),
+            Event::Password { .. } if self.layered && self.window.is_visible() => self.hide(),
+            Event::Question(q) if !self.window.is_visible() => self.notify("Your answer is needed", &q.summary),
             Event::Finished { answer, .. } if !self.window.is_visible() && !self.made_room.get() => {
                 let text = if answer.trim().is_empty() { about } else { answer.clone() };
-                self.notify("Hotrod is done", &text);
+                self.notify("Done", &text);
             }
             _ => {}
         }
@@ -556,7 +575,7 @@ impl App {
                     turns.iter().filter(|t| !this.has(t.task)).for_each(|t| this.add(t));
                     this.name_subjects();
                     if first && this.window.is_visible() && this.input.buffer().char_count() == 0 && !this.on_bookmarks() {
-                        this.pages.set_visible(this.is_recent());
+                        this.drawer.set_reveal_child(this.is_recent());
                     }
                 }
                 Err(e) if this.window.is_visible() => this.say(&format!("{e:#}")),
