@@ -5,5 +5,6 @@ pub mod config;
 pub mod index;
 pub mod model;
 pub mod sandbox;
+pub mod search;
 pub mod seccomp;
 pub mod system;

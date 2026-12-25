@@ -160,3 +160,9 @@ echo 'Rental agreement. The tenancy of the apartment runs until 31 August 2027.'
 echo 'Buy milk' > ~/Notes/todo.md
 """
 check = "grep -q 'scan-0041' <<< \"$ANSWER\" && grep -q 2027 <<< \"$ANSWER\""
+
+[[task]]
+name = "looks-it-up"
+prompt = "Does the NixOS option services.ollama.loadModels load models into memory at boot, or only download them? Look it up"
+replies = ["yes", "yes", "yes", "yes"]
+check = "grep -qi 'download' <<< \"$ANSWER\" && grep -qiE \"only|not|n't\" <<< \"$ANSWER\" && grep -qi 'search the web' <<< \"$ASKED\""

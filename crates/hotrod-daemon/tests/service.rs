@@ -95,8 +95,12 @@ impl System for Pretend {
         self.done.lock().unwrap().push(format!("root {command}"));
         Ok(Output { text: "ok".into(), code: Some(0), timed_out: false })
     }
-    fn search_url(&self, query: &str) -> anyhow::Result<String> {
-        Ok(format!("https://search.example/?q={query}"))
+    fn search_place(&self) -> anyhow::Result<String> {
+        Ok("Example".into())
+    }
+    async fn search(&self, query: &str) -> anyhow::Result<String> {
+        self.done.lock().unwrap().push(format!("search {query}"));
+        Ok("a result".into())
     }
     async fn fetch(&self, url: &str) -> anyhow::Result<String> {
         self.done.lock().unwrap().push(format!("open {url}"));
@@ -590,7 +594,7 @@ async fn a_web_rule_covers_one_site() {
     h.script([call("web_search", json!({ "query": "cats" })), open("https://a.example/1"), open("https://a.example/2")]);
     let mut t = h.start("x").await;
     let q = t.question().await;
-    assert!(q.summary.contains("\"cats\"") && q.preview == "https://search.example/?q=cats");
+    assert!(q.summary.contains("\"cats\"") && q.preview == "cats\n\nThese words go to: Example");
     h.reply(&t, &q, "yes").await;
     let q = t.question().await;
     h.read_as("always");

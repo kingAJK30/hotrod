@@ -30,7 +30,7 @@ pub enum Action {
     Close { app: String, force: bool },
     /// Runs outside the sandbox, after the system's password prompt.
     Root { command: String, reason: String },
-    /// `query` is set when this is a search.
+    /// `query` is set when this is a search. Then `url` says in words who it goes to.
     Web { url: String, query: Option<String> },
     Remember { fact: String },
     Forget { id: i64, fact: String },
@@ -48,6 +48,9 @@ impl Action {
 
     /// What an approval for longer than once covers: the exact same action, or for the web, the same site.
     pub fn fingerprint(&self) -> String {
+        if let Action::Web { query: Some(_), .. } = self {
+            return "web search".into();
+        }
         if let Action::Web { url, .. } = self {
             return format!("web {}", web_host(url).unwrap_or_default());
         }
@@ -61,7 +64,8 @@ impl Action {
     /// What a standing rule for this action allows, in words.
     pub fn rule(&self, home: &Path) -> String {
         match self {
-            Action::Web { url, .. } => format!("Open or search anything on {}, including addresses that carry text from your files", web_host(url).unwrap_or_default()),
+            Action::Web { query: Some(_), .. } => "searching the web for anything, including words that come from your files".into(),
+            Action::Web { url, .. } => format!("opening anything on {}, including addresses that carry text from your files", web_host(url).unwrap_or_default()),
             _ => format!("exactly this: {}", self.summary(home)),
         }
     }
@@ -116,7 +120,7 @@ impl Action {
             },
             Action::Service { verb, unit } => format!("{}{} your service {unit}", verb.name()[..1].to_uppercase(), &verb.name()[1..]),
             Action::Root { command, .. } => format!("Run `{}` as root, outside the sandbox", command.trim()),
-            Action::Web { url, query: Some(q) } => format!("Search the web for \"{q}\" on {}", web_host(url).unwrap_or_default()),
+            Action::Web { query: Some(q), .. } => format!("Search the web for \"{q}\""),
             Action::Web { url, .. } => format!("Open {url}"),
             Action::Remember { fact } => format!("Remember: {fact}"),
             Action::Forget { fact, .. } => format!("Forget: {fact}"),

@@ -75,8 +75,9 @@ pub trait System: Send + Sync {
     async fn close(&self, app: &str, force: bool) -> Result<Output>;
     /// Run a command as root, after the system has asked for the password. `waiting` gets the process that needs it.
     async fn root(&self, command: &str, waiting: &(dyn Fn(u32) + Send + Sync)) -> Result<Output>;
-    /// The address that searches for `query`.
-    fn search_url(&self, query: &str) -> Result<String>;
+    /// Who a web search goes to, in words. An error means that search is off.
+    fn search_place(&self) -> Result<String>;
+    async fn search(&self, query: &str) -> Result<String>;
     /// A public web page as text.
     async fn fetch(&self, url: &str) -> Result<String>;
 }

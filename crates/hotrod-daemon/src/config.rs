@@ -33,12 +33,14 @@ pub struct ModelConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebConfig {
-    /// The search address, with `{query}` where the words go. Without one, Hotrod can open pages but not search.
+    /// The address of a search service to use instead of the usual ones, with `{query}` where the words go, or "off".
     /// It may be on this computer, unlike other addresses.
     pub search: Option<String>,
     /// The header that carries the search service's key, and the environment variable that holds it.
     pub key_header: Option<String>,
     pub key_variable: Option<String>,
+    /// The environment variable that holds an Exa key. With one, Exa is asked first and has higher limits.
+    pub exa_key_variable: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

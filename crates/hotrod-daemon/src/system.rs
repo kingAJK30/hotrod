@@ -23,11 +23,11 @@ use tokio::process::Command;
 
 use crate::config::WebConfig;
 use crate::index::Index;
+use crate::search::Search;
 
 pub struct Desktop {
     home: PathBuf,
-    web: WebConfig,
-    key: Option<(String, String)>,
+    search: Search,
     index: Arc<Index>,
 }
 
@@ -38,22 +38,7 @@ const ROOT_LIMIT: Duration = Duration::from_secs(600);
 
 impl Desktop {
     pub fn new(home: PathBuf, web: WebConfig, index: Arc<Index>) -> Result<Self> {
-        if let Some(s) = &web.search {
-            web_host(s).map_err(anyhow::Error::msg)?;
-            if !s.split(['?', '#']).nth(1).is_some_and(|q| q.contains("{query}")) {
-                bail!("the search address must have {{query}} after a question mark");
-            }
-        }
-        let key = match (&web.key_header, &web.key_variable) {
-            (Some(h), Some(v)) => Some((h.clone(), std::env::var(v).with_context(|| format!("{v} is not set"))?)),
-            _ => None,
-        };
-        Ok(Self { home, web, key, index })
-    }
-
-    /// Whether this is a search the user set up, which may be on this computer and may need a key.
-    fn is_search(&self, url: &str) -> bool {
-        self.web.search.as_ref().and_then(|s| s.split("{query}").next()).is_some_and(|start| url.starts_with(start))
+        Ok(Self { home, search: Search::new(web)?, index })
     }
 }
 
@@ -196,21 +181,16 @@ impl System for Desktop {
         })
     }
 
-    fn search_url(&self, query: &str) -> Result<String> {
-        let query: String = query.trim().bytes().map(|b| match b {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
-            b' ' => "+".into(),
-            b => format!("%{b:02X}"),
-        }).collect();
-        if query.is_empty() {
-            bail!("the search is empty");
-        }
-        Ok(self.web.search.as_ref().context("no search service is set up")?.replace("{query}", &query))
+    fn search_place(&self) -> Result<String> {
+        self.search.place()
+    }
+
+    async fn search(&self, query: &str) -> Result<String> {
+        self.search.search(query).await
     }
 
     async fn fetch(&self, url: &str) -> Result<String> {
-        let search = self.is_search(url);
-        fetch(url, search, self.key.as_ref().filter(|_| search)).await
+        fetch(url, false, None).await
     }
 }
 
@@ -564,7 +544,8 @@ fn is_public(ip: IpAddr) -> bool {
     }
 }
 
-async fn fetch(address: &str, local: bool, key: Option<&(String, String)>) -> Result<String> {
+/// Get a page as text. `local` allows addresses on this computer, for a search service the user set up.
+pub async fn fetch(address: &str, local: bool, key: Option<&(String, String)>) -> Result<String> {
     let host = web_host(address).map_err(anyhow::Error::msg)?;
     let site = |u: &Url| u.host_str().unwrap_or_default().trim_start_matches("www.").to_owned();
     let mut url = Url::parse(address)?;

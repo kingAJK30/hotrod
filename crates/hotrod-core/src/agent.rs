@@ -122,7 +122,7 @@ fn tools(search: bool, act: bool) -> Vec<Value> {
         tool("control_service", "Start, stop or restart one of the user's own services. For system services use run_as_root with systemctl.",
             json!({ "action": { "type": "string", "enum": ["start", "stop", "restart"] }, "name": text("the service") }), &["action", "name"]),
         tool("run_as_root", "Run a command as root. The user approves it and enters their password. Never for files in the home folder.", json!({ "command": text("the command, without sudo"), "reason": text("why, in one sentence") }), &["command", "reason"]),
-        tool("web_search", "Search the web. Never include private details in the query.", json!({ "query": text("what to search for") }), &["query"]),
+        tool("web_search", "Search the web, for anything you are not sure of or that may have changed, such as what a setting does. Gives excerpts, which often answer the question. Never include private details in the query.", json!({ "query": text("what to search for") }), &["query"]),
         tool("open_page", "Read one web page. Use an address you know or were given, starting with the project's own site.", json!({ "url": text("the full address") }), &["url"]),
         tool("remember", "Save a lasting fact for later conversations.", json!({ "fact": text("one short, complete sentence") }), &["fact"]),
         tool("forget", "Remove something remembered.", json!({ "number": { "type": "integer", "description": "the number of the memory" } }), &["number"]),
@@ -248,7 +248,7 @@ impl Run<'_> {
             self.looked_enough = looks >= MAX_LOOKS;
             self.turn.take().await;
             let start = Instant::now();
-            let reply = self.ask_model(&messages, if last { vec![] } else { tools(a.system.search_url("x").is_ok(), self.looked_enough) }).await?;
+            let reply = self.ask_model(&messages, if last { vec![] } else { tools(a.system.search_place().is_ok(), self.looked_enough) }).await?;
             busy += start.elapsed();
 
             if last || reply.calls.is_empty() {
@@ -490,7 +490,7 @@ impl Run<'_> {
             }
             "web_search" => {
                 let query = text("query")?;
-                Action::Web { url: self.agent.system.search_url(&query)?, query: Some(query) }
+                Action::Web { url: self.agent.system.search_place()?, query: Some(query) }
             }
             "open_page" => {
                 let url = text("url")?.trim().to_owned();
@@ -691,6 +691,10 @@ impl Run<'_> {
                 a.store.forget(*memory)?;
                 a.store.set_undo(id, &Undo::RememberAgain { fact: fact.clone() })?;
                 return done("Forgotten.");
+            }
+            Action::Web { query: Some(q), .. } => {
+                self.turn.give_up();
+                return Ok(("searched".into(), a.system.search(q).await?, true));
             }
             Action::Web { url, .. } => {
                 self.turn.give_up();
@@ -928,6 +932,7 @@ fn subject(action: &Action) -> String {
 fn preview(action: &Action, prepared: Option<&Prepared>) -> String {
     match (action, prepared) {
         (_, Some(p)) => p.preview.clone(),
+        (Action::Web { url, query: Some(q) }, _) => format!("{q}\n\nThese words go to: {url}"),
         (Action::Web { url, .. }, _) => url.clone(),
         (Action::Command { command, reason, .. } | Action::Root { command, reason }, _) if !reason.is_empty() => format!("{command}\n\nHotrod's reason: {reason}"),
         (Action::Command { command, .. } | Action::Root { command, .. }, _) => command.clone(),

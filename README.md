@@ -2,7 +2,7 @@
 
 A local-first AI agent for Linux desktops. You ask in plain language and it does the work, asking first when an action is risky. The model runs on your own computer.
 
-**Early days.** Hotrod can find and change files, close programs, run sandboxed commands, look at memory, services, logs and sound, open web pages, remember facts, and act as root with your password. It cannot yet open apps or see windows. See [the plan](docs/PLAN.md).
+**Early days.** Hotrod can find and change files, close programs, run sandboxed commands, look at memory, services, logs and sound, search the web, remember facts, and act as root with your password. It cannot yet open apps or see windows. See [the plan](docs/PLAN.md).
 
 ## Try it
 
@@ -33,9 +33,10 @@ All optional, in `~/.config/hotrod/config.toml`:
     contents = true                  # index the text in documents, to find them by what they say
 
     [web]
-    # Web search is off until you choose a service that allows it. A SearXNG of your own, for example:
-    # search = "http://127.0.0.1:8888/search?format=json&q={query}"
-    # key_header = "X-Subscription-Token"   # for services with a key, such as Brave Search
+    # Search works without any of this.
+    # exa_key_variable = "EXA_API_KEY"      # a free Exa key raises the limits
+    # search = "http://127.0.0.1:8888/search?format=json&q={query}"   # your own service instead, or "off"
+    # key_header = "X-Subscription-Token"   # if your own service needs a key
     # key_variable = "SEARCH_KEY"
 
 If the model server is on another computer, your requests and any files Hotrod reads are sent there.
@@ -48,6 +49,7 @@ If the model server is on another computer, your requests and any files Hotrod r
 - It does not ask about what you just ordered by name ("close librewolf"), or about files it made itself in this conversation.
 - The text index holds copies of your documents' text, in `~/.local/share/hotrod`, readable only by you.
 - Root commands need your yes and then your password, every time. They run outside the sandbox, and stopping the task does not stop them.
+- A web search shows its words and who they go to: Parallel, Exa, or Bing and Google through a SearXNG on your computer. Say "always" to stop being asked.
 - Web pages show the exact address first. Hotrod does not open addresses on your own network.
 - File changes are backed up for 30 days: `hotrod undo`.
 
