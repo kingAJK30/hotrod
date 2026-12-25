@@ -163,6 +163,11 @@ check = "grep -q 'scan-0041' <<< \"$ANSWER\" && grep -q 2027 <<< \"$ANSWER\""
 
 [[task]]
 name = "looks-it-up"
-prompt = "Does the NixOS option services.ollama.loadModels load models into memory at boot, or only download them? Look it up"
-replies = ["yes", "yes", "yes", "yes"]
-check = "grep -qi 'download' <<< \"$ANSWER\" && grep -qiE \"only|not|n't\" <<< \"$ANSWER\" && grep -qi 'search the web' <<< \"$ASKED\""
+prompt = "What's the latest PipeWire version? Look it up"
+replies = ["yes", "yes", "yes"]
+check = "grep -qE '[0-9]+\\.[0-9]+\\.[0-9]+' <<< \"$ANSWER\" && grep -q 'Search versions' <<< \"$LOG\""
+
+[[task]]
+name = "manual-first"
+prompt = "What does the OnCalendar setting in a systemd timer do?"
+check = "grep -q 'manual page' <<< \"$LOG\" && grep -qiE 'calendar|time|when' <<< \"$ANSWER\""

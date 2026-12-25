@@ -95,12 +95,19 @@ impl System for Pretend {
         self.done.lock().unwrap().push(format!("root {command}"));
         Ok(Output { text: "ok".into(), code: Some(0), timed_out: false })
     }
-    fn search_place(&self) -> anyhow::Result<String> {
-        Ok("Example".into())
+    fn sites(&self) -> Vec<(&'static str, &'static str)> {
+        vec![("wikipedia", "knowledge")]
     }
-    async fn search(&self, query: &str) -> anyhow::Result<String> {
-        self.done.lock().unwrap().push(format!("search {query}"));
+    fn is_listed(&self, url: &str) -> bool {
+        url.starts_with("https://en.wikipedia.org/")
+    }
+    async fn search(&self, query: &str, sites: &[String]) -> anyhow::Result<String> {
+        self.done.lock().unwrap().push(format!("search {} for {query}", sites.join(" ")));
         Ok("a result".into())
+    }
+    async fn show_page(&self, url: &str) -> anyhow::Result<()> {
+        self.done.lock().unwrap().push(format!("show {url}"));
+        Ok(())
     }
     async fn fetch(&self, url: &str) -> anyhow::Result<String> {
         self.done.lock().unwrap().push(format!("open {url}"));
@@ -588,22 +595,37 @@ async fn names_in_a_hidden_folder_need_the_user_to_mention_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_web_rule_covers_one_site() {
+async fn a_web_rule_covers_one_site_or_the_whole_list() {
     let h = hotrod().await;
     let open = |u: &str| call("open_page", json!({ "url": u }));
-    h.script([call("web_search", json!({ "query": "cats" })), open("https://a.example/1"), open("https://a.example/2")]);
+    let search = |sites: &[&str]| call("search_sites", json!({ "query": "cats", "sites": sites }));
+    h.script([search(&["google"]), search(&["wikipedia"]), open("https://en.wikipedia.org/wiki/Cat"), open("https://a.example/1")]);
+    h.read_as("always");
     let mut t = h.start("x").await;
     let q = t.question().await;
-    assert!(q.summary.contains("\"cats\"") && q.preview == "cats\n\nThese words go to: Example");
-    h.reply(&t, &q, "yes").await;
-    let q = t.question().await;
-    h.read_as("always");
+    assert!(q.summary == "Search wikipedia for \"cats\"" && q.covers.contains("any site on Hotrod's list"), "{} {}", q.summary, q.covers);
     h.reply(&t, &q, "yes, always").await;
-    assert!(q.covers.contains("anything on a.example"), "{}", q.covers);
+    // Pages of listed sites are covered, others are not.
+    let q = t.question().await;
+    assert!(q.preview == "https://a.example/1" && q.covers.contains("anything on a.example"), "{}", q.covers);
+    h.reply(&t, &q, "yes, always").await;
     t.finish().await;
-    h.script([open("https://a.example/3"), open("https://a.example.evil/")]);
+    assert!(h.model.results.lock().unwrap()[0].contains("there is no site called google"));
+    h.script([search(&["wikipedia"]), open("https://a.example/3"), open("https://a.example.evil/")]);
     let mut t = h.start("x").await;
     assert_eq!(t.question().await.preview, "https://a.example.evil/");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_opens_only_after_a_yes() {
+    let h = hotrod().await;
+    h.script([call("show_in_browser", json!({ "url": "https://www.reddit.com/search/?q=headphones" })), call("show_in_browser", json!({ "url": "file:///etc/passwd" }))]);
+    let mut t = h.start("what does reddit say about headphones").await;
+    let q = t.question().await;
+    assert!(h.system.done.lock().unwrap().is_empty());
+    h.reply(&t, &q, "yes").await;
+    t.finish().await;
+    assert_eq!(*h.system.done.lock().unwrap(), ["show https://www.reddit.com/search/?q=headphones"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

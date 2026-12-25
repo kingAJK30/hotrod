@@ -31,7 +31,6 @@
             wrapProgram $out/bin/hotrod-daemon \
               --set HOTROD_BWRAP ${pkgs.bubblewrap}/bin/bwrap \
               --set HOTROD_BASH ${pkgs.bash}/bin/bash \
-              --set HOTROD_SEARXNG ${pkgs.searxng}/bin/searxng-run \
               --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.poppler-utils pkgs.unzip ]}
           '';
           meta.mainProgram = "hotrod";
@@ -44,7 +43,7 @@
 
       devShells = each (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [ cargo rustc clippy rustfmt bubblewrap poppler-utils unzip searxng ];
+          packages = with pkgs; [ cargo rustc clippy rustfmt bubblewrap poppler-utils unzip ];
         };
       });
     };

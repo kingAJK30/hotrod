@@ -62,7 +62,7 @@ Workspace layout: `hotrod-core` (agent loop, policy, memory, with no desktop cod
 3. **Unclear never means yes.** Approvals are given in natural language as once, this task, or always. "Yes, but..." revises the action and shows it again. The question says what "always" would cover, and rules can be viewed and removed.
 4. **Only the user can approve.** File contents, command output and web pages are information, never instructions or approvals.
 5. **Root** goes through the polkit password prompt, per command. The service itself never runs as root.
-6. **Web lookups** show the exact search or address first. "Always" can be granted per site, and once for all searches.
+6. **Web lookups** show the exact search or address first. "Always" can be granted per site, and once for the whole list of searchable sites.
 
 ### Interpreting approvals
 
@@ -124,7 +124,7 @@ The Rust workspace and Nix flake, the API, the agent loop, the sandboxed shell, 
 
 **Built 2026-12-24, except for the author's own tasks.** See [ADR 11](adr/0011-root-through-systemd.md). The 11 starter tasks in `tests/tasks` passed 55 of 55 runs, but only after Hotrod was tuned on them, so they say little about new ones. The author's first day of use added five more. The rest of the real list is still to be collected.
 
-- **Web search** works without an account, see [ADR 14](adr/0014-web-search-without-an-account.md).
+- **Web search** asks a fixed list of good websites directly, see [ADR 14](adr/0014-a-list-of-websites.md).
 - **Sound:** Hotrod switches by itself only to a device the user's own words name, and asks about any other.
 - **The sandbox can mislead:** places it cannot see look missing. The shell refuses to answer about those and points to a tool that can.
 

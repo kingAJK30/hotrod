@@ -30,8 +30,11 @@ pub enum Action {
     Close { app: String, force: bool },
     /// Runs outside the sandbox, after the system's password prompt.
     Root { command: String, reason: String },
-    /// `query` is set when this is a search. Then `url` says in words who it goes to.
-    Web { url: String, query: Option<String> },
+    /// Open a page. `listed` says whether it is on one of the sites Hotrod can search.
+    Web { url: String, listed: bool },
+    SearchSites { query: String, sites: Vec<String> },
+    /// Open a page in the user's browser.
+    ShowPage { url: String },
     Remember { fact: String },
     Forget { id: i64, fact: String },
 }
@@ -48,11 +51,12 @@ impl Action {
 
     /// What an approval for longer than once covers: the exact same action, or for the web, the same site.
     pub fn fingerprint(&self) -> String {
-        if let Action::Web { query: Some(_), .. } = self {
-            return "web search".into();
-        }
-        if let Action::Web { url, .. } = self {
-            return format!("web {}", web_host(url).unwrap_or_default());
+        match self {
+            // One yes covers the whole list.
+            Action::SearchSites { .. } | Action::Web { listed: true, .. } => return "listed sites".into(),
+            Action::Web { url, .. } => return format!("web {}", web_host(url).unwrap_or_default()),
+            Action::ShowPage { url } => return format!("browser {}", web_host(url).unwrap_or_default()),
+            _ => {}
         }
         let mut same = self.clone();
         if let Action::Command { reason, .. } = &mut same {
@@ -64,7 +68,8 @@ impl Action {
     /// What a standing rule for this action allows, in words.
     pub fn rule(&self, home: &Path) -> String {
         match self {
-            Action::Web { query: Some(_), .. } => "searching the web for anything, including words that come from your files".into(),
+            Action::SearchSites { .. } | Action::Web { listed: true, .. } => "searching and reading any site on Hotrod's list, with words that may come from your files".into(),
+            Action::ShowPage { url } => format!("opening pages of {} in your browser", web_host(url).unwrap_or_default()),
             Action::Web { url, .. } => format!("opening anything on {}, including addresses that carry text from your files", web_host(url).unwrap_or_default()),
             _ => format!("exactly this: {}", self.summary(home)),
         }
@@ -98,6 +103,8 @@ impl Action {
             Action::Close { app, force: false } => format!("Close {app}"),
             Action::Close { app, force: true } => format!("Force {app} to stop, losing anything unsaved"),
             Action::Look { probe } => match probe {
+                Probe::Manual { page, about } if about.is_empty() => format!("Read the manual page {page}"),
+                Probe::Manual { page, about } => format!("Look up {about} in the manual page {page}"),
                 Probe::Files { words, folder, .. } => {
                     let place = folder.as_ref().map_or(String::new(), |f| format!(" in {}", s(f)));
                     if words.is_empty() { format!("Look for recent files{place}") } else { format!("Look for files about {}{place}", words.join(", ")) }
@@ -120,7 +127,9 @@ impl Action {
             },
             Action::Service { verb, unit } => format!("{}{} your service {unit}", verb.name()[..1].to_uppercase(), &verb.name()[1..]),
             Action::Root { command, .. } => format!("Run `{}` as root, outside the sandbox", command.trim()),
-            Action::Web { query: Some(q), .. } => format!("Search the web for \"{q}\""),
+            Action::SearchSites { query, sites } if query.trim().is_empty() => format!("Get the latest from {}", sites.join(", ")),
+            Action::SearchSites { query, sites } => format!("Search {} for \"{query}\"", sites.join(", ")),
+            Action::ShowPage { url } => format!("Show {url} in your browser"),
             Action::Web { url, .. } => format!("Open {url}"),
             Action::Remember { fact } => format!("Remember: {fact}"),
             Action::Forget { fact, .. } => format!("Forget: {fact}"),

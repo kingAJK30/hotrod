@@ -30,17 +30,17 @@ pub struct ModelConfig {
     pub key_variable: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebConfig {
-    /// The address of a search service to use instead of the usual ones, with `{query}` where the words go, or "off".
-    /// It may be on this computer, unlike other addresses.
-    pub search: Option<String>,
-    /// The header that carries the search service's key, and the environment variable that holds it.
-    pub key_header: Option<String>,
-    pub key_variable: Option<String>,
-    /// The environment variable that holds an Exa key. With one, Exa is asked first and has higher limits.
-    pub exa_key_variable: Option<String>,
+    /// Whether Hotrod may search its list of websites. Opening a page by its address works either way.
+    pub search: bool,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self { search: true }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

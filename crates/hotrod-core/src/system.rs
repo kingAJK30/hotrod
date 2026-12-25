@@ -20,6 +20,8 @@ pub enum Probe {
     Audio,
     /// What is at a path: its kind, owner and the names inside, but no contents.
     Path { path: PathBuf },
+    /// A manual page on this computer, or the part of it that is about something.
+    Manual { page: String, about: String },
     /// The user's files by name and by the text in documents. Without words, the latest ones.
     Files { words: Vec<String>, folder: Option<PathBuf>, days: Option<u64> },
 }
@@ -75,9 +77,13 @@ pub trait System: Send + Sync {
     async fn close(&self, app: &str, force: bool) -> Result<Output>;
     /// Run a command as root, after the system has asked for the password. `waiting` gets the process that needs it.
     async fn root(&self, command: &str, waiting: &(dyn Fn(u32) + Send + Sync)) -> Result<Output>;
-    /// Who a web search goes to, in words. An error means that search is off.
-    fn search_place(&self) -> Result<String>;
-    async fn search(&self, query: &str) -> Result<String>;
+    /// The websites Hotrod can search, with what each is good for. Empty if that is turned off.
+    fn sites(&self) -> Vec<(&'static str, &'static str)>;
+    /// Whether an address is on one of those sites.
+    fn is_listed(&self, url: &str) -> bool;
+    async fn search(&self, query: &str, sites: &[String]) -> Result<String>;
+    /// Open a page in the user's own browser. Hotrod does not see it.
+    async fn show_page(&self, url: &str) -> Result<()>;
     /// A public web page as text.
     async fn fetch(&self, url: &str) -> Result<String>;
 }

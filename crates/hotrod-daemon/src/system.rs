@@ -8,7 +8,7 @@ use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -23,11 +23,13 @@ use tokio::process::Command;
 
 use crate::config::WebConfig;
 use crate::index::Index;
-use crate::search::Search;
+use crate::sites::Sites;
 
 pub struct Desktop {
     home: PathBuf,
-    search: Search,
+    sites: Sites,
+    /// The last manual page read, since the one on NixOS options is huge.
+    manual: Mutex<Option<(String, Arc<String>)>>,
     index: Arc<Index>,
 }
 
@@ -38,8 +40,59 @@ const ROOT_LIMIT: Duration = Duration::from_secs(600);
 
 impl Desktop {
     pub fn new(home: PathBuf, web: WebConfig, index: Arc<Index>) -> Result<Self> {
-        Ok(Self { home, search: Search::new(web)?, index })
+        Ok(Self { home, sites: Sites::new(web.search)?, manual: Mutex::default(), index })
     }
+}
+
+impl Desktop {
+    async fn read_manual(&self, page: &str, about: &str) -> Result<String> {
+        static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,80}$").unwrap());
+        if !NAME.is_match(page) {
+            bail!("\"{page}\" is not the name of a manual page");
+        }
+        let known = self.manual.lock().unwrap().clone().filter(|(name, _)| name == page);
+        let text = match known {
+            Some((_, text)) => text,
+            None => {
+                let mut c = Command::new("man");
+                c.args(["--", page]).env("PATH", crate::sandbox::search_path()).env("MANPAGER", "cat").env("MANWIDTH", "110").env("LC_ALL", "C.UTF-8").stdin(Stdio::null()).kill_on_drop(true);
+                let out = tokio::time::timeout(Duration::from_secs(20), c.output()).await.context("the manual took too long")?.context("there is no `man` here")?;
+                if !out.status.success() {
+                    bail!("there is no manual page called {page} on this computer");
+                }
+                let text = Arc::new(String::from_utf8_lossy(&out.stdout).into_owned());
+                *self.manual.lock().unwrap() = Some((page.to_owned(), text.clone()));
+                text
+            }
+        };
+        Ok(manual_part(&text, about))
+    }
+}
+
+/// The part of a manual page about something: the entry with exactly that name, or else what mentions it most.
+fn manual_part(text: &str, about: &str) -> String {
+    let about = about.trim();
+    let lines: Vec<&str> = text.lines().collect();
+    if about.is_empty() {
+        return text.chars().take(6000).collect();
+    }
+    if let Some(at) = lines.iter().position(|l| l.trim() == about) {
+        return lines[at..].iter().take(45).copied().collect::<Vec<_>>().join("\n");
+    }
+    // Said plainly, or the model takes silence for a yes.
+    let missing = if about.contains('.') && !about.contains(' ') { format!("This manual page has no entry called {about}, so do not present it as one that exists.\n\n") } else { String::new() };
+    // Options and settings whose name holds all of the words, listed by name alone.
+    let words: Vec<String> = about.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).map(str::to_owned).collect();
+    let named: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| {
+        let l = l.trim().to_lowercase();
+        !l.is_empty() && !l.contains(' ') && !words.is_empty() && words.iter().all(|w| l.contains(w.as_str()))
+    }).map(|(i, _)| i).take(25).collect();
+    if named.is_empty() {
+        let parts = crate::sites::passages(text, &words);
+        return if parts.is_empty() { format!("{missing}Nothing in this manual page mentions {about}.") } else { missing + &parts };
+    }
+    let first: String = named.iter().take(3).map(|i| lines[*i..].iter().take(16).copied().collect::<Vec<_>>().join("\n") + "\n...\n").collect();
+    format!("{missing}{first}\nAll that fit by name: {}", named.iter().map(|i| lines[*i].trim()).collect::<Vec<_>>().join(", "))
 }
 
 /// Run a fixed program and return its output and exit code.
@@ -81,6 +134,7 @@ impl System for Desktop {
         match probe {
             Probe::Usage => usage().await,
             Probe::Audio => audio().await,
+            Probe::Manual { page, about } => self.read_manual(page, about).await,
             Probe::Files { words, folder, days } => self.index.find(words, folder.as_deref(), *days).await,
             Probe::Path { path } => {
                 let path = path.clone();
@@ -181,16 +235,29 @@ impl System for Desktop {
         })
     }
 
-    fn search_place(&self) -> Result<String> {
-        self.search.place()
+    fn sites(&self) -> Vec<(&'static str, &'static str)> {
+        self.sites.list()
     }
 
-    async fn search(&self, query: &str) -> Result<String> {
-        self.search.search(query).await
+    fn is_listed(&self, url: &str) -> bool {
+        self.sites.covers(url)
+    }
+
+    async fn search(&self, query: &str, sites: &[String]) -> Result<String> {
+        self.sites.search(query, sites).await
+    }
+
+    async fn show_page(&self, url: &str) -> Result<()> {
+        web_host(url).map_err(anyhow::Error::msg)?;
+        let (text, code) = run("xdg-open", &[url]).await.context("the browser could not be opened")?;
+        if code != Some(0) {
+            bail!("the browser could not be opened: {}", text.trim());
+        }
+        Ok(())
     }
 
     async fn fetch(&self, url: &str) -> Result<String> {
-        fetch(url, false, None).await
+        fetch(url).await
     }
 }
 
@@ -544,8 +611,8 @@ fn is_public(ip: IpAddr) -> bool {
     }
 }
 
-/// Get a page as text. `local` allows addresses on this computer, for a search service the user set up.
-pub async fn fetch(address: &str, local: bool, key: Option<&(String, String)>) -> Result<String> {
+/// Get a page as text.
+pub async fn fetch(address: &str) -> Result<String> {
     let host = web_host(address).map_err(anyhow::Error::msg)?;
     let site = |u: &Url| u.host_str().unwrap_or_default().trim_start_matches("www.").to_owned();
     let mut url = Url::parse(address)?;
@@ -553,21 +620,14 @@ pub async fn fetch(address: &str, local: bool, key: Option<&(String, String)>) -
     for _ in 0..6 {
         let name = url.host_str().context("no host")?.to_owned();
         let found: Vec<_> = tokio::net::lookup_host((name.trim_matches(['[', ']']), url.port_or_known_default().unwrap_or(443))).await.with_context(|| format!("could not find {host}"))?.collect();
-        if found.is_empty() || !(local || found.iter().all(|a| is_public(a.ip()))) {
+        if found.is_empty() || !found.iter().all(|a| is_public(a.ip())) {
             bail!("{name} is on this computer or the local network, which Hotrod does not open");
         }
         // Connect to the address just checked, not to whatever the name says a moment later.
         let http = reqwest::Client::builder().resolve_to_addrs(&name, &found).redirect(reqwest::redirect::Policy::none()).no_proxy()
             .user_agent(concat!("Mozilla/5.0 (compatible; Hotrod/", env!("CARGO_PKG_VERSION"), ")")).timeout(Duration::from_secs(30)).build()?;
-        let mut request = http.get(url.clone());
-        if let Some((name, value)) = key {
-            request = request.header(name, value);
-        }
-        let r = request.send().await.with_context(|| format!("could not open {url}"))?;
+        let r = http.get(url.clone()).send().await.with_context(|| format!("could not open {url}"))?;
         if r.status().is_redirection() {
-            if local {
-                bail!("the search service redirects to somewhere else");
-            }
             let to = r.headers().get("location").and_then(|l| l.to_str().ok()).context("a redirect to nowhere")?;
             url = url.join(to)?;
             // Another site needs its own approval.
@@ -606,6 +666,17 @@ pub async fn fetch(address: &str, local: bool, key: Option<&(String, String)>) -
 mod tests {
     use super::*;
 
+    #[test]
+    fn finds_an_option_in_the_manual() {
+        let text = "OPTIONS\n     services.ollama.loadModels\n         Download these models.\n\n     services.ollama.port\n         The port.\n";
+        assert!(manual_part(text, "services.ollama.loadModels").contains("Download these"));
+        let near = manual_part(text, "ollama load models");
+        assert!(near.contains("Download these") && near.contains("by name: services.ollama.loadModels"), "{near}");
+        assert!(manual_part(text, "services.ollama.sockets").contains("no entry called services.ollama.sockets"));
+        assert!(!near.contains("no entry"));
+        assert!(manual_part(text, "banana").contains("Nothing in this"));
+    }
+
     /// Only the choice is tested here. Closing real programs is tested in a VM.
     #[test]
     fn chooses_what_to_close() {
@@ -642,7 +713,7 @@ mod tests {
     #[tokio::test]
     async fn the_web_tool_cannot_reach_this_computer() {
         for url in ["http://127.0.0.1:11434/api/tags", "http://localhost/", "http://[::1]/", "http://2130706433/"] {
-            let e = format!("{:#}", fetch(url, false, None).await.unwrap_err());
+            let e = format!("{:#}", fetch(url).await.unwrap_err());
             assert!(e.contains("local network"), "{url}: {e}");
         }
     }
@@ -677,5 +748,5 @@ mod tests {
 #[tokio::test]
 #[ignore = "uses the web"]
 async fn shows_a_page() {
-    println!("{}", fetch(&std::env::var("PAGE").unwrap(), false, None).await.unwrap());
+    println!("{}", fetch(&std::env::var("PAGE").unwrap()).await.unwrap());
 }

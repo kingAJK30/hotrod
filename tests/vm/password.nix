@@ -37,7 +37,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("without a yes there is no password prompt"):
         ask("touch /root/three", ("Your answer", "no"))
-        machine.wait_until_tty_matches("1", "RESULT Not done")
+        machine.wait_until_tty_matches("1", "RESULT The user was shown")
         machine.fail("test -e /root/three")
 
     with subtest("the terminal is in order afterwards"):

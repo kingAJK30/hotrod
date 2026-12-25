@@ -78,7 +78,7 @@ pub fn judge(action: &Action, is_code: impl Fn(&Path) -> bool, known: Known) -> 
         Action::Service { .. } | Action::Close { force: false, .. } if known.ordered => free(Risk::Irreversible),
         Action::Service { .. } | Action::Close { .. } => ask(Risk::Irreversible, Scope::Once),
         Action::Root { .. } => ask(Risk::Destructive, Scope::Once),
-        Action::Web { .. } => ask(Risk::SendsOut, Scope::Always),
+        Action::Web { .. } | Action::SearchSites { .. } | Action::ShowPage { .. } => ask(Risk::SendsOut, Scope::Always),
     }
 }
 
