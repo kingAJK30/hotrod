@@ -341,12 +341,44 @@ impl System for Desktop {
     }
 }
 
-/// The folder of the user's NixOS configuration, if it is easy to find.
+/// The folder of the user's NixOS configuration: the flake that defines this very computer, or else the usual places.
 fn nixos_config(home: &Path) -> Option<PathBuf> {
+    let host = fs::read_to_string("/etc/hostname").unwrap_or_default().trim().to_owned();
+    if let Some(flake) = (!host.is_empty()).then(|| flake_for(home, &host)).flatten() {
+        return Some(flake);
+    }
     let system = |d: &Path| fs::read_to_string(d.join("flake.nix")).is_ok_and(|t| t.contains("nixosSystem") || t.contains("nixosConfigurations")) || d.join("configuration.nix").exists();
     let near = fs::read_dir(home).into_iter().flatten().flatten().map(|e| e.path());
     let config = fs::read_dir(home.join(".config")).into_iter().flatten().flatten().map(|e| e.path());
     std::iter::once(PathBuf::from("/etc/nixos")).chain(near).chain(config).find(|d| system(d)).and_then(|d| d.canonicalize().ok())
+}
+
+/// A flake below the home folder, not too deep, that defines a computer with this name.
+fn flake_for(home: &Path, host: &str) -> Option<PathBuf> {
+    let folders = |dir: &Path| -> Vec<PathBuf> {
+        fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && ![".git", "node_modules", "target", ".cache", ".local"].iter().any(|n| e.file_name() == *n)).map(|e| e.path()).collect()
+    };
+    let defines = |text: &str| text.contains("nixosConfigurations") && text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).any(|w| w == host);
+    let mut todo = vec![(home.to_owned(), 0)];
+    while let Some((dir, depth)) = todo.pop() {
+        if dir.join("flake.nix").exists() {
+            // The definition may be in any file of the flake.
+            let (mut inside, mut seen) = (vec![dir.clone()], 0);
+            while let Some(d) = inside.pop().filter(|_| seen < 300) {
+                for f in fs::read_dir(&d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "nix")) {
+                    seen += 1;
+                    if fs::read_to_string(&f).is_ok_and(|t| defines(&t)) {
+                        return Some(dir);
+                    }
+                }
+                inside.extend(folders(&d));
+            }
+        } else if depth < 3 {
+            // Hidden folders only where settings usually are.
+            todo.extend(folders(&dir).into_iter().filter(|p| depth > 0 || p.file_name().is_some_and(|n| n == ".config" || !n.to_string_lossy().starts_with('.'))).map(|p| (p, depth + 1)));
+        }
+    }
+    None
 }
 
 fn what_is_at(path: &Path) -> Result<String> {
@@ -768,6 +800,20 @@ pub async fn fetch(address: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_flake_of_this_computer() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (f, text) in [
+            ("src/other/flake.nix", "nixosConfigurations.laptop = x;"), ("src/app/flake.nix", "packages.desk = x;"),
+            ("src/nix/flake.nix", "imports = [ ./modules ];"), ("src/nix/modules/hosts/desk/default.nix", "flake.nixosConfigurations.desk = y;"),
+        ] {
+            fs::create_dir_all(tmp.path().join(f).parent().unwrap()).unwrap();
+            fs::write(tmp.path().join(f), text).unwrap();
+        }
+        assert_eq!(flake_for(tmp.path(), "desk"), Some(tmp.path().join("src/nix")));
+        assert_eq!(flake_for(tmp.path(), "des"), None);
+    }
 
     #[test]
     fn finds_an_option_in_the_manual() {

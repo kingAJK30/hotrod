@@ -311,6 +311,12 @@ async fn commits_whole_files_and_takes_them_back() {
     assert_eq!(git(&p, &["rev-parse", "HEAD"]), first);
     assert!(p.join("it's new.txt").exists() && !p.join("src/b.rs").exists(), "the files stay as they are");
     assert!(h.sandbox.uncommit(&p, &made).await.is_err(), "not twice");
+    // A tracked hidden file only looks changed, and that is said.
+    git(&p, &["add", "-f", "server.pem"]);
+    git(&p, &["commit", "-qm", "key"]);
+    let status = h.sandbox.run(&CommandSpec { command: "git status --short".into(), folder: Some(p.clone()), ..Default::default() }).await.unwrap();
+    assert!(status.text.contains("wrongly shows them as changed") && status.text.contains("server.pem"), "{}", status.text);
+    assert_eq!(h.sandbox.uncommitted(&p).await.unwrap().len(), 3, "the note is for the model only");
     // A hook that refuses is respected.
     fs::write(p.join(".git/hooks/pre-commit"), "#!/bin/sh\necho no thanks; exit 1\n").unwrap();
     fs::set_permissions(p.join(".git/hooks/pre-commit"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -325,6 +331,20 @@ async fn sees_only_the_folder_it_was_given() {
     assert_eq!(out.text, format!("notes\n{}/notes\n", h.path.display()));
     let none = h.sandbox.run(&CommandSpec { folder: None, ..h.spec(&format!("pwd; ls {}", h.path.display())) }).await.unwrap();
     assert!(none.text.starts_with("/tmp\n") && none.text.contains("No such file"), "{none:?}");
+}
+
+/// From real use: every build that took longer than about ten seconds was cut off, because the thread that had started it
+/// ended before it did.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_commands_outlive_the_thread_that_started_them() {
+    let h = Arc::new(home());
+    let p = project(&h);
+    // The service runs every task on its own like this.
+    let out = tokio::spawn(async move {
+        let spec = CommandSpec { command: "sleep 25; echo finished".into(), folder: Some(p.clone()), write: vec![p.clone()], ..Default::default() };
+        h.sandbox.run_held(&spec).await.unwrap().0
+    }).await.unwrap();
+    assert_eq!((out.text.as_str(), out.code), ("finished\n", Some(0)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -147,6 +147,10 @@ impl App {
         self.mime.contains("inode/directory") || self.categories.split(';').any(|c| ["TextEditor", "IDE", "FileManager"].contains(&c))
     }
 
+    fn is_terminal(&self) -> bool {
+        self.categories.split(';').any(|c| c == "TerminalEmulator")
+    }
+
     /// Whether this window looks like it belongs to the app.
     fn owns(&self, window: &str) -> bool {
         let w = window.to_lowercase();
@@ -311,6 +315,13 @@ pub fn project_of(pid: u32, home: &Path) -> Option<PathBuf> {
     all.iter().rev().find_map(|p| project_root(home, &fs::read_link(format!("/proc/{p}/cwd")).ok()?))
 }
 
+/// Whether a terminal window is there to type in, rather than to hold one program such as an editor.
+fn runs_a_shell(pid: u32) -> bool {
+    const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "nu", "dash", "ksh", "elvish", "xonsh"];
+    fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .any(|p| parent(p) == Some(pid) && fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| SHELLS.contains(&c.trim())))
+}
+
 fn parent(pid: u32) -> Option<u32> {
     fs::read_to_string(format!("/proc/{pid}/stat")).ok()?.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
 }
@@ -324,7 +335,7 @@ pub async fn open(place: &Place, home: &Path) -> Result<String> {
     // An editor or terminal that already shows this project is brought forward instead of opened twice.
     if let Some(s) = &sway
         && let Some(folder) = place.open.as_ref().filter(|p| p.is_dir())
-        && let Some(w) = before.iter().find(|w| app.owns(&w.app) && !app.terminal && project_of(w.pid, home).as_ref() == Some(folder))
+        && let Some(w) = before.iter().find(|w| app.owns(&w.app) && !app.terminal && (!app.is_terminal() || runs_a_shell(w.pid)) && project_of(w.pid, home).as_ref() == Some(folder))
     {
         s.focus(w.id)?;
         return Ok(format!("{} already has that open, on workspace {}, so it was brought forward.", app.name, w.workspace));

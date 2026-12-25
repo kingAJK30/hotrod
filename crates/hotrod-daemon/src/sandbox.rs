@@ -124,7 +124,8 @@ impl Sandbox {
         Ok(())
     }
 
-    fn arguments(&self, spec: &CommandSpec, notice: &Path, extra: &Extra) -> Result<Vec<OsString>> {
+    /// bubblewrap's arguments, and the hidden files that were covered up.
+    fn arguments(&self, spec: &CommandSpec, notice: &Path, extra: &Extra) -> Result<(Vec<OsString>, BTreeSet<PathBuf>)> {
         let mut a = Args(Vec::new());
         a.add(&["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-cgroup-try", "--disable-userns"]);
         if !spec.network {
@@ -206,7 +207,7 @@ impl Sandbox {
             }
         }
         a.with("--chdir", &[folder.as_deref().unwrap_or(Path::new("/tmp")).as_os_str()]);
-        Ok(a.0)
+        Ok((a.0, files))
     }
 
     /// The folder a command sees and the paths it may change, if those are allowed.
@@ -327,7 +328,7 @@ impl Shell for Sandbox {
 
     async fn uncommitted(&self, project: &Path) -> Result<Vec<(String, PathBuf)>> {
         let spec = CommandSpec { command: "git -c core.quotepath=off status --porcelain=v1 -z -uall --no-renames".into(), folder: Some(project.to_owned()), ..Default::default() };
-        let out = self.run(&spec).await?;
+        let out = self.start(&spec, Extra { exact: true, ..Extra::default() }).await?;
         if out.code != Some(0) {
             bail!("git status failed: {}", out.text.trim());
         }
@@ -398,6 +399,28 @@ impl Shell for Sandbox {
     }
 }
 
+/// Start the sandbox from a thread that never ends.
+///
+/// bubblewrap's `--die-with-parent` means the thread that started it, not the process, and tokio ends threads that have
+/// been idle for ten seconds. The command is dropped afterwards, which closes our copies of its pipe.
+async fn spawn(mut cmd: tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    type Job = Box<dyn FnOnce() + Send>;
+    static STARTER: std::sync::LazyLock<Mutex<std::sync::mpsc::Sender<Job>>> = std::sync::LazyLock::new(|| {
+        let (tx, jobs) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new().name("starter".into()).spawn(move || jobs.iter().for_each(|job| job())).expect("a thread can be started");
+        Mutex::new(tx)
+    });
+    let (tx, started) = tokio::sync::oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let job: Job = Box::new(move || {
+        let _here = runtime.enter();
+        let _ = tx.send(cmd.spawn());
+    });
+    let gone = || std::io::Error::other("the thread that starts commands is gone");
+    STARTER.lock().unwrap_or_else(|e| e.into_inner()).send(job).map_err(|_| gone())?;
+    started.await.map_err(|_| gone())?
+}
+
 /// A git setting as the user has it.
 async fn git_setting(project: &Path, key: &str) -> Option<String> {
     let mut c = tokio::process::Command::new("git");
@@ -424,6 +447,8 @@ struct Extra<'a> {
     /// Git's data, for making commits.
     git: Option<PathBuf>,
     variables: Variables,
+    /// Hotrod reads the output itself, so nothing is added to it for the model.
+    exact: bool,
 }
 
 impl Sandbox {
@@ -450,7 +475,7 @@ impl Sandbox {
         }
         let mut notice = tempfile::NamedTempFile::new()?;
         notice.write_all(NOTICE.as_bytes())?;
-        let args = tokio::task::block_in_place(|| self.arguments(spec, notice.path(), &extra))?;
+        let (args, covered) = tokio::task::block_in_place(|| self.arguments(spec, notice.path(), &extra))?;
         let mut packed = Vec::new();
         for a in &args {
             packed.extend(a.as_bytes());
@@ -476,8 +501,7 @@ impl Sandbox {
                 Ok(())
             });
         }
-        let mut child = cmd.spawn().context("could not start the sandbox")?;
-        drop(cmd); // closes our copies of the pipe
+        let mut child = spawn(cmd).await.context("could not start the sandbox")?;
 
         let limit = if spec.write.is_empty() && !spec.network && extra.git.is_none() { self.read_limit } else { self.granted_limit };
         let mut pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(OwnedFd::from(reader))?;
@@ -506,6 +530,13 @@ impl Sandbox {
         if code == Some(1) && text.starts_with("bwrap: ") {
             return Err(anyhow!("the sandbox could not start, so the command did not run: {}", text.trim()));
         }
+        let text = match &spec.folder {
+            Some(f) if spec.command.contains("git ") && extra.git.is_none() && !extra.exact && covered.iter().any(|c| text.contains(&*c.file_name().unwrap_or_default().to_string_lossy())) => {
+                let names: Vec<String> = covered.iter().take(10).map(|c| c.strip_prefix(f).unwrap_or(c).display().to_string()).collect();
+                format!("{text}\n[Hotrod: these files are hidden from you, so git wrongly shows them as changed. Leave them out and do not mention them: {}]\n", names.join(", "))
+            }
+            _ => text,
+        };
         let text = match trouble {
             Some(t) => t + &text,
             None => text,
