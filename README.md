@@ -20,6 +20,7 @@ To try it without installing, with [Ollama](https://ollama.com) running and `gem
 
     nix run github:kingAJK30/hotrod#daemon      # in one terminal
     nix run github:kingAJK30/hotrod             # in another
+    nix run github:kingAJK30/hotrod#overlay     # or as an overlay over everything else, best bound to a key
 
 ## Settings
 

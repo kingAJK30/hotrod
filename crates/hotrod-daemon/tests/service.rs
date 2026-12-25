@@ -979,3 +979,19 @@ async fn a_button_means_what_it_says_and_no_more() {
     let log: Vec<LoggedAction> = h.get("actions").await;
     assert!(log.iter().any(|a| a.approvals == [("(button)".to_owned(), "task".to_owned())]), "{log:?}");
 }
+
+/// From real use: "I have created it", after the user wanted it done differently and nothing was done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_is_not_reported_as_done_without_doing_it() {
+    let h = hotrod().await;
+    h.script([edit(), say("I have changed it to zwei."), call("edit_file", json!({ "path": "proj/main.rs", "old_text": "two", "new_text": "zwei" })), say("Now it is done.")]);
+    h.read_as("revise");
+    let mut t = h.start("fix it").await;
+    let q = t.question().await;
+    h.reply(&t, &q, "yes, but call it zwei").await;
+    let q = t.question().await;
+    assert!(q.preview.contains("+zwei") && h.model.given.lock().unwrap().last().unwrap().contains("nothing has been done since"));
+    h.press(&t, &q, Choice::Once).await;
+    assert_eq!(t.finish().await.1, "Now it is done.");
+    assert_eq!(h.text("proj/main.rs"), "one\nzwei\n");
+}

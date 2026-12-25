@@ -217,6 +217,8 @@ struct Run<'a> {
     looked_enough: bool,
     /// What the last command wanted to change in the user's files.
     held: Held,
+    /// The user asked for something to be done differently, and nothing was done since.
+    corrected: bool,
     /// Something read in this task tried to give instructions.
     planted: bool,
 }
@@ -240,6 +242,7 @@ impl Agent {
             unasked: false,
             looked_enough: false,
             held: Held::default(),
+            corrected: false,
             planted: false,
         };
         let (stop, answer) = tokio::select! {
@@ -364,6 +367,12 @@ impl Run<'_> {
                 nudged = true;
                 messages.push(Message::new(Role::Assistant, reply.content));
                 messages.push(Message::new(Role::User, "[Hotrod: you said what you will do, but called no tool, so nothing happened. Call the tool now, or answer the user.]"));
+                continue;
+            }
+            // Models like to report the corrected version as done without doing it.
+            if !last && reply.calls.is_empty() && std::mem::take(&mut self.corrected) {
+                messages.push(Message::new(Role::Assistant, reply.content));
+                messages.push(Message::new(Role::User, "[Hotrod: the user wanted that done differently, and nothing has been done since. Call the tool again with their correction. If their words were not a correction, say plainly that it was not done, and ask.]"));
                 continue;
             }
             if last || reply.calls.is_empty() {
@@ -956,6 +965,7 @@ impl Run<'_> {
             }
         }
 
+        self.corrected &= ruling.ask.is_none();
         self.task.emit(Event::ActionStarted { action: id, summary: summary.clone(), risk: ruling.risk, diff: prepared.as_ref().filter(|_| !asked).map(|_| detail.clone()).filter(|d| !d.is_empty()), opens: opens || matches!(action, Action::ShowPage { .. }) });
         a.store.set_status(id, "running")?;
         let outcome = loop {
@@ -1256,6 +1266,7 @@ impl Run<'_> {
     fn declined(&mut self, id: i64, action: &Action, summary: &str, verdict: Verdict, reply: &str) -> Result<String> {
         self.agent.store.set_status(id, "declined")?;
         self.tried.push(format!("{summary} (you said no)"));
+        self.corrected = verdict == Verdict::Revise;
         if verdict == Verdict::No {
             self.refused.insert(subject(action));
         }

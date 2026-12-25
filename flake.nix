@@ -33,6 +33,19 @@
           '';
         };
 
+        # The graphical client. Separate, because the service and the terminal client need no GTK.
+        overlay = pkgs.rustPlatform.buildRustPackage {
+          pname = "hotrod-overlay";
+          inherit (self.packages.${pkgs.stdenv.hostPlatform.system}.default) version src;
+          cargoLock.lockFile = ./Cargo.lock;
+          cargoBuildFlags = [ "-p" "hotrod-overlay" ];
+          cargoTestFlags = [ "-p" "hotrod-overlay" ];
+          nativeBuildInputs = [ pkgs.pkg-config pkgs.wrapGAppsHook4 ];
+          buildInputs = [ pkgs.gtk4 pkgs.libadwaita pkgs.gtk4-layer-shell pkgs.adwaita-icon-theme pkgs.aws-lc pkgs.sqlite ];
+          postInstall = "install -Dm644 ${./contrib/io.github.kingajk30.Hotrod.desktop} $out/share/applications/io.github.kingajk30.Hotrod.desktop";
+          meta.mainProgram = "hotrod-overlay";
+        };
+
         default = pkgs.rustPlatform.buildRustPackage {
           pname = "hotrod";
           version = "0.1.0";
@@ -75,7 +88,7 @@
 
       devShells = each (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [ cargo rustc clippy rustfmt bubblewrap git poppler-utils unzip ];
+          packages = with pkgs; [ cargo rustc clippy rustfmt bubblewrap git poppler-utils unzip pkg-config gtk4 libadwaita gtk4-layer-shell ];
         };
       });
     };

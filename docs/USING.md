@@ -2,6 +2,25 @@
 
 Type `hotrod` to talk, or `hotrod "your request"` for one thing. Both are the same chat. Write the way you would to a person. Ctrl-C stops the current task, and Ctrl-D leaves.
 
+## The overlay
+
+`hotrod-overlay` puts Hotrod over everything else on the screen, and starting it again hides it. Bind it to a key. For sway:
+
+    exec hotrod-overlay --background
+    bindsym $mod+a exec hotrod-overlay
+
+The first line starts it hidden, so that it opens at once later. On GNOME, which does not let programs lie over others, it is a small window instead.
+
+| Key | |
+|---|---|
+| Enter | send; Shift+Enter starts a new line |
+| Esc | hide it. What it is doing goes on, and a notification comes when it is done or needs an answer |
+| Tab | to the buttons of an open question. You can also just type your answer |
+| Ctrl+B | bookmarks and search |
+| Page Up, or Up in the empty bar | read what was said before |
+
+It hides itself when it opens something for you, and when the system asks for your password.
+
 ## What to ask
 
 | For | Try |

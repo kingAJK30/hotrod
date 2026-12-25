@@ -42,7 +42,7 @@ Quickshell panel, delegation, API tools, voice, keyboard and mouse control, 3D m
 - **Scheduling:** one task uses the model at a time and others queue. A task waiting on an approval or a long command gives up its turn.
 - **Getting stuck:** limits on steps, time and repeated actions. At a limit, Hotrod stops and says what it tried, found and needs.
 
-Workspace layout: `hotrod-core` (agent loop, policy, memory, with no desktop code), `hotrod-daemon` (service, API, sandbox) and `hotrod-cli`.
+Workspace layout: `hotrod-core` (agent loop, policy, memory, with no desktop code), `hotrod-daemon` (service, API, sandbox), `hotrod-client` (what clients share), `hotrod-cli` and `hotrod-overlay`.
 
 ## Safety rules
 
@@ -168,8 +168,8 @@ Decided 2026-12-25: v1 should not depend on the terminal. Hotrod gets a graphica
 - **Behaviour:** the client keeps running hidden, so that it opens at once. Esc hides it and the task goes on, with a notification when it ends or needs an answer. It gets out of the way of password prompts and of apps it opens.
 
 1. **One chat with bookmarks. Built 2026-12-25.** See [ADR 18](adr/0018-one-chat-with-bookmarks.md).
-2. **The overlay:** chat, bookmarks, approvals with buttons, diffs, stopping, and the shortcut. To be tried by the user before going on.
-3. **The rest:** activity with undo, settings, notifications, and help on the first start.
+2. **The overlay. Built 2026-12-25**, tested in a sway without a screen and in a desktop without layer shell, to be tried by the user before going on. Chat, bookmarks, search, approvals with buttons, diffs, undo, stopping, and notifications.
+3. **The rest:** a page with everything Hotrod did, settings, and help on the first start.
 4. **Installing:** a menu entry, the NixOS and Home Manager modules, and other distributions. Tested on sway, KDE and GNOME.
 
 The two weeks of daily use from M6 start after this.

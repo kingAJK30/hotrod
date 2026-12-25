@@ -324,10 +324,10 @@ impl Store {
         Ok(())
     }
 
-    /// Earlier prompts and answers in a subject, oldest first.
+    /// Earlier prompts and answers in a subject, oldest first. What was stopped counts too, since later messages may refer to it.
     pub fn history(&self, subject: i64, before: i64, limit: usize) -> Result<Vec<(String, String)>> {
         let db = self.db();
-        let mut q = db.prepare("SELECT prompt, answer FROM tasks WHERE conversation = ?1 AND id < ?2 AND answer <> '' ORDER BY id DESC LIMIT ?3")?;
+        let mut q = db.prepare("SELECT prompt, coalesce(nullif(answer, ''), '(This was stopped before I answered.)') FROM tasks WHERE conversation = ?1 AND id < ?2 AND stop IS NOT NULL ORDER BY id DESC LIMIT ?3")?;
         let mut rows = q.query_map(params![subject, before, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
         rows.reverse();
         Ok(rows)
@@ -623,6 +623,8 @@ speakers', 'a', 'done'), (2, 'bees', 'b', 'done'), (1, 'louder', 'c', 'done');")
         let tasks = |w: &str, before| s.search_chat(&words(w), before, 5).unwrap().into_iter().map(|t| t.task).collect::<Vec<_>>();
         assert_eq!(tasks("ESSAY bee", None), [two, three]);
         assert_eq!(tasks("20%", None), [one]);
+        s.finish_task(two, "", "cancelled").unwrap();
+        assert_eq!(s.history(b, three, 5).unwrap()[0].0, "where is my bee essay", "a stopped message is still known");
         assert_eq!(tasks("essay", Some(two)), Vec::<i64>::new());
 
         assert_eq!(s.join_subject(a).unwrap(), None);
