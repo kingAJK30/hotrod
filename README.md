@@ -2,21 +2,28 @@
 
 A local-first AI agent for Linux desktops. You ask in plain language and it does the work, asking first when an action is risky. The model runs on your own computer.
 
-**Early days.** Hotrod can find files by name, text or meaning, change them, open apps and whole projects, arrange windows in sway, close programs, run sandboxed commands, look at memory, services, logs and sound, look things up on a list of good websites and in the manuals on your computer, remember facts, and run a project's tests and builds, make git commits, and act as root with your password. See [the plan](docs/PLAN.md).
+    > there's no sound from my headset
+    > where's the essay about bees?
+    > the tests in ~/shop fail, fix them
+    > open my shop project
 
-## Try it
+It finds out what is wrong before it acts, shows you every risky step first, and can undo most of what it does. Commands run in a sandbox. Root commands are the exception, and always need your yes and your password.
 
-You need Linux with unprivileged user namespaces, [Ollama](https://ollama.com) with `ollama pull gemma4:12b` (and `nomic-embed-text` to find files by meaning), and Nix.
+**Early days.** It works, but only one person has used it so far. See [the plan](docs/PLAN.md).
 
-    nix build
-    ./result/bin/hotrod-daemon        # in one terminal
-    ./result/bin/hotrod "why do the tests in ~/proj fail?"
+## Start
 
-`hotrod` alone starts a conversation, and `hotrod --help` lists the rest. To run the service at login, install the package with `nix profile install .` and copy [contrib/hotrod.service](contrib/hotrod.service) to `~/.config/systemd/user/`.
+- [Install it](docs/INSTALL.md) on NixOS, with Home Manager, or on another distribution.
+- [How to use it](docs/USING.md), and what it keeps about you.
+
+To try it without installing, with [Ollama](https://ollama.com) running and `gemma4:12b` and `nomic-embed-text` pulled:
+
+    nix run github:kingAJK30/hotrod#daemon      # in one terminal
+    nix run github:kingAJK30/hotrod             # in another
 
 ## Settings
 
-All optional, in `~/.config/hotrod/config.toml`:
+All optional, in `~/.config/hotrod/config.toml`. Restart Hotrod after a change: `systemctl --user restart hotrod`.
 
     hidden = ["Documents/private"]   # more places Hotrod may never see
 
@@ -54,14 +61,14 @@ If the model server is on another computer, your requests and any files Hotrod r
 - Web pages show the exact address first. Hotrod does not open addresses on your own network.
 - File changes are backed up for 30 days: `hotrod undo`.
 
-Known limits: files are recognised as secret by their name and place, not by content. Commands have no memory limit, only a time limit.
+Known limits: files are recognised as secret by their name and place, not by content. Commands have no memory limit of their own, only a time limit.
 
 ## Development
 
     nix develop
     cargo test
     cargo test -p hotrod-daemon --test live -- --ignored --nocapture   # reading approvals, with the real model
-    nix flake check                                                    # the password prompt, in a VM
+    nix flake check                                                    # the password prompt, windows and the installer, in VMs
     nix run .#tasks                                                    # the task list, in a VM with the real model
 
 Tasks live in [tests/tasks/tasks.toml](tests/tasks/tasks.toml). `HOTROD_ONLY="ram failing-test"` picks some, and `HOTROD_RUNS=5` repeats them.

@@ -155,6 +155,8 @@ Launching apps on any Wayland desktop, the adapter interface, the sway adapter f
 
 ### M6: Release
 
+**Built 2026-12-24, apart from the daily use.** The [install guide](INSTALL.md) covers NixOS, Home Manager and a portable archive that was tried on Debian 13 and Fedora 44. The task list has 30 tasks, about a third of them from real use so far. All 90 of 90 runs passed, but Hotrod was tuned on these tasks, so real use will do worse. Left: two weeks of daily use, more real tasks from them, and then a tagged release with the archive attached.
+
 The full task list at 80% or better, two weeks of daily use, a Home Manager module, a plain binary with a systemd user service, and user documentation. MIT licence.
 
 ## After v1, in order
@@ -170,6 +172,6 @@ The full task list at 80% or better, two weeks of daily use, a Home Manager modu
 
 - **Polkit agent:** settled in M2. The terminal client offers the system's text prompt where the desktop has none.
 - **Reading approvals:** settled in M1. The first rules let 4 of 56 unclear or negative replies through on a list they had not been tuned on. After a redesign it was 1 of 54 on a new list ("sure sure", since fixed), while about 5 of 26 clear yeses were asked about again. New wordings that go wrong belong in `crates/hotrod-core/tests`.
-- **Unprivileged sandboxing:** some distros restrict the user namespaces the sandbox relies on. Hotrod should refuse to run shell commands rather than run them unsandboxed. (M1)
+- **Unprivileged sandboxing:** some distros restrict the user namespaces the sandbox relies on. Hotrod refuses to run shell commands rather than run them unsandboxed, and the installer checks this first. Ubuntu needs a setting changed.
 - **GPU sharing:** settled in M0. `gemma4:12b` and `nomic-embed-text` fit together, peaking at about 12 GB at 32k context.
 - **New tasks:** M0's tools were shaped around its own five tasks. The M2 task list is the first test on tasks the model has not been tuned for.

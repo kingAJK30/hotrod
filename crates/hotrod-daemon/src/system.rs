@@ -135,6 +135,7 @@ impl System for Desktop {
         match probe {
             Probe::Usage => usage().await,
             Probe::Audio => audio().await,
+            Probe::Boot => boot().await,
             Probe::Windows => {
                 let Some(windows) = self.windows().await? else { return Ok("Windows cannot be seen on this desktop. Opening apps still works.".into()) };
                 let line = |w: &Window| format!("{}: {} on workspace {}{}, \"{}\"\n", w.id, w.app, w.workspace, if w.focused { ", in front" } else { "" }, w.title.chars().take(100).collect::<String>());
@@ -327,7 +328,8 @@ impl System for Desktop {
 
     async fn show_page(&self, url: &str) -> Result<()> {
         web_host(url).map_err(anyhow::Error::msg)?;
-        let (text, code) = run("xdg-open", &[url]).await.context("the browser could not be opened")?;
+        // Through systemd, which knows the desktop even if this service started before it.
+        let (text, code) = run("systemd-run", &["--user", "--collect", "--quiet", "--slice=app.slice", "--", &crate::sandbox::program("", "xdg-open").context("xdg-open is not installed")?.display().to_string(), url]).await?;
         if code != Some(0) {
             bail!("the browser could not be opened: {}", text.trim());
         }
@@ -432,6 +434,20 @@ async fn one_service(scope: &str, unit: &str) -> Result<String> {
     let definition: String = definition.chars().take(2500).collect();
     let whose = if scope == "user" { "The user's own service" } else { "System service" };
     Ok(format!("{whose}:\n{text}\nIts definition:\n{definition}\n"))
+}
+
+async fn boot() -> Result<String> {
+    let (times, code) = run("systemd-analyze", &["time"]).await?;
+    if code != Some(0) {
+        return Ok(format!("The computer has not finished starting, or this is not known: {}", times.trim()));
+    }
+    let (chain, _) = run("systemd-analyze", &["critical-chain", "--no-pager", "graphical.target"]).await?;
+    let (slow, _) = run("systemd-analyze", &["blame", "--no-pager"]).await?;
+    let slow: Vec<&str> = slow.lines().take(12).collect();
+    Ok(format!(
+        "{}\n\nThe firmware and loader times are before Linux starts: the BIOS, and the boot menu with its countdown. Only the BIOS settings or the menu's timeout change them. \"Userspace\" includes services that go on in the background, so it is not what the user waits for.\n\nWhat the desktop waited for, latest first. This is what a service must be in to slow down starting:\n{}\n\nServices that took the longest, most of them in the background without delaying anything:\n{}",
+        times.trim(), chain.trim(), slow.join("\n")
+    ))
 }
 
 /// Git as the user, with their keys. Only for fixed commands.

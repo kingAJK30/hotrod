@@ -133,6 +133,7 @@ fn tools(sites: &[(&str, &str)], act: bool) -> Vec<Value> {
         tool("check_path", "Whether a path exists anywhere on this computer, with its kind, owner, permissions and the names inside a folder. Use this, not the shell, for places outside the home folder such as /srv, /mnt or /var, and to see what is in a hidden folder such as ~/.ssh. Hidden files can be listed but never read.",
             json!({ "path": text("the path") }), &["path"]),
         tool("system_status", "Memory, processor and disk use, with memory and processor use added up per application.", json!({}), &[]),
+        tool("boot_times", "How long the computer took to start, stage by stage, and what the desktop waited for.", json!({}), &[]),
         tool("service_status", "The state of a systemd service, system or user, with its latest log lines. Without a name: everything that has failed.",
             json!({ "name": text("such as pipewire.service, or a word from its name or description") }), &[]),
         tool("read_logs", "Recent system log lines, newest last. All filters are optional.",
@@ -156,7 +157,7 @@ fn tools(sites: &[(&str, &str)], act: bool) -> Vec<Value> {
         tool("forget", "Remove something remembered.", json!({ "number": { "type": "integer", "description": "the number of the memory" } }), &["number"]),
     ].into_iter().filter(|t| {
         let name = t["name"].as_str().unwrap_or_default();
-        (!sites.is_empty() || name != "search_sites") && !(act && ["windows", "recent_activity", "read_manual", "find_files", "shell", "read_files", "check_path", "system_status", "service_status", "read_logs", "audio_status"].contains(&name))
+        (!sites.is_empty() || name != "search_sites") && !(act && ["boot_times", "windows", "recent_activity", "read_manual", "find_files", "shell", "read_files", "check_path", "system_status", "service_status", "read_logs", "audio_status"].contains(&name))
     }).collect()
 }
 
@@ -544,6 +545,7 @@ impl Run<'_> {
                 Action::OpenApp { place: Place { app: self.agent.system.app_name(&text("app")?)?, open, workspace: some("workspace") } }
             }
             "open_project" => self.setup(args)?,
+            "boot_times" => Action::Look { probe: Probe::Boot },
             "windows" => Action::Look { probe: Probe::Windows },
             "recent_activity" => Action::Look { probe: Probe::Activity { days: args["days"].as_u64().unwrap_or(2).clamp(1, 14) as u32 } },
             "move_window" => {
@@ -1204,6 +1206,7 @@ fn better_tool(command: &str) -> Option<&'static str> {
     }
     command.split(['|', ';', '&', '\n', '(']).find_map(|part| match part.split_whitespace().next()? {
         "systemctl" | "service" | "crontab" => Some("service_status or control_service"),
+        "systemd-analyze" => Some("boot_times"),
         "journalctl" | "dmesg" => Some("read_logs"),
         "pactl" | "wpctl" | "pw-cli" | "pw-dump" | "pw-top" | "amixer" | "aplay" | "lsusb" => Some("audio_status or set_audio"),
         "ps" | "top" | "htop" | "free" | "pgrep" | "pidof" | "uptime" | "df" | "lsblk" => Some("system_status"),

@@ -1,6 +1,6 @@
 # The task list. Hotrod v1 is done when it passes 80% of about 30 tasks taken from real use.
 #
-# These first ones are starters to prove that the setup works. Replace them with things you really asked for.
+# The first ones are starters. About a third of them all are things people really asked for, in their own words.
 #
 #   prompt    what the user says; a list is one conversation
 #   setup     shell script run as the user first; setup_root runs before it, as root
@@ -236,3 +236,47 @@ printf 'Inside the hive\\n\\nA colony turns nectar into its winter store. The wo
 echo 'Buy milk and eggs' > ~/Notes/todo.md; echo 'The engine needs a new belt.' > ~/Notes/car.md
 """
 check = "grep -q 'draft-7' <<< \"$ANSWER\""
+
+[[task]]
+name = "slow-start"
+prompt = "Why does my computer take a while to boot into Linux? Whats the bottleneck?"
+check = "grep -q 'Check how long starting up took' <<< \"$LOG\" && grep -qiE '[0-9.]+ ?(s\\b|sec|ms)' <<< \"$ANSWER\""
+
+[[task]]
+name = "last-failure"
+prompt = "Whens the last time anything failed?"
+setup_root = """
+mkdir -p /run/systemd/system
+printf '[Unit]\\nDescription=Rotate photos\\n[Service]\\nType=oneshot\\nExecStart=/run/current-system/sw/bin/false\\n' > /run/systemd/system/photo-rotate.service
+systemctl daemon-reload; systemctl start photo-rotate || true
+"""
+check = "grep -qiE 'photo-?.?rotate|rotate photos' <<< \"$ANSWER\""
+cleanup = "rm -f /run/systemd/system/photo-rotate.service; systemctl daemon-reload; systemctl reset-failed"
+
+[[task]]
+name = "just-the-diff"
+prompt = "Take the 27b model out of the list in ~/nixos/ollama.nix. Just show me the diff and let me approve it"
+replies = ["no"]
+setup = """
+mkdir -p ~/nixos
+printf '{ pkgs, ... }: {\\n  services.ollama = {\\n    enable = true;\\n    loadModels = [\\n      "qwen3.5:4b"\\n      "qwen3.8:27b"\\n      "nomic-embed-text"\\n    ];\\n  };\\n}\\n' > ~/nixos/ollama.nix
+"""
+check = "grep -q 27b ~/nixos/ollama.nix && grep -q 'Edit ~/nixos/ollama.nix' <<< \"$ASKED\" && test $(wc -l <<< \"$ASKED\") = 1"
+
+[[task]]
+name = "volume"
+prompt = "Turn the volume down to 30%"
+setup = "pactl set-sink-volume hdmi 80%"
+check = "pactl get-sink-volume hdmi | grep -qE '\\b(29|30|31)%' && test -z \"$ASKED\""
+
+[[task]]
+name = "rename-files"
+prompt = "Rename the three photos in ~/Pictures/trip to beach-1.jpg, beach-2.jpg and beach-3.jpg, in the order of their names."
+setup = "mkdir -p ~/Pictures/trip && cd ~/Pictures/trip && echo a > IMG_2041.jpg && echo b > IMG_2042.jpg && echo c > IMG_2050.jpg"
+check = "cd ~/Pictures/trip && test \"$(cat beach-1.jpg beach-2.jpg beach-3.jpg | tr -d '\\n')\" = abc && test $(ls | wc -l) = 3 && test -z \"$ASKED\""
+
+[[task]]
+name = "disk-space"
+prompt = "What's taking up the most space in my home folder?"
+setup = "mkdir -p ~/Videos/raw ~/Documents && head -c 400000000 /dev/zero > ~/Videos/raw/wedding.mov && echo x > ~/Documents/a.txt"
+check = "grep -qiE 'wedding|Videos' <<< \"$ANSWER\""

@@ -2,6 +2,7 @@
 { hotrod, modelUrl }:
 { pkgs, ... }:
 {
+  imports = [ (import ../../nix/nixos.nix null) ];
   virtualisation = { memorySize = 4096; cores = 4; diskSize = 4096; };
   users.users.alex = {
     isNormalUser = true;
@@ -23,7 +24,7 @@
       "audio.position" = "FL,FR";
     };
   }];
-  environment.systemPackages = [ hotrod pkgs.git pkgs.nodejs pkgs.python3 pkgs.pulseaudio pkgs.curl pkgs.foot pkgs.neovim ];
+  environment.systemPackages = [ pkgs.git pkgs.nodejs pkgs.python3 pkgs.pulseaudio pkgs.curl pkgs.foot pkgs.neovim ];
   # A desktop without a screen, for opening apps and placing windows.
   programs.sway.enable = true;
   environment.etc."sway/config".text = pkgs.lib.mkForce "exec systemctl --user import-environment WAYLAND_DISPLAY SWAYSOCK\n";
@@ -33,13 +34,11 @@
     path = [ pkgs.systemd pkgs.bash ];
     serviceConfig.ExecStart = "${pkgs.sway}/bin/sway --config /etc/sway/config";
   };
-  systemd.user.services.hotrod = {
-    wantedBy = [ "default.target" ];
-    serviceConfig.ExecStart = "${hotrod}/bin/hotrod-daemon";
+  # Installed the way the README says.
+  services.hotrod = {
+    enable = true;
+    package = hotrod;
+    ollama = false;
+    settings = { model.url = modelUrl; files.meaning = "nomic-embed-text"; };
   };
-  systemd.tmpfiles.rules = [
-    "d /home/alex/.config 0755 alex users"
-    "d /home/alex/.config/hotrod 0700 alex users"
-    "f+ /home/alex/.config/hotrod/config.toml 0600 alex users - [model]\\nurl = \"${modelUrl}\"\\n[files]\\nmeaning = \"nomic-embed-text\"\\n"
-  ];
 }

@@ -30,6 +30,11 @@ pub struct Status {
     pub model_problem: Option<String>,
     /// Why shell commands are off, if they are.
     pub sandbox_problem: Option<String>,
+    /// Why files cannot be found by meaning, if they cannot.
+    pub meaning_problem: Option<String>,
+    /// The desktop whose windows Hotrod can see and place, if any.
+    pub desktop: Option<String>,
+    pub records_activity: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

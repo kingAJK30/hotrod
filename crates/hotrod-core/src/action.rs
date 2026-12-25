@@ -128,6 +128,7 @@ impl Action {
             Action::Close { app, force: false } => format!("Close {app}"),
             Action::Close { app, force: true } => format!("Force {app} to stop, losing anything unsaved"),
             Action::Look { probe } => match probe {
+                Probe::Boot => "Check how long starting up took".into(),
                 Probe::Windows => "Look at the open windows".into(),
                 Probe::Activity { days } => format!("Look at which apps and projects you used in the last {days} days"),
                 Probe::Manual { page, about } if about.is_empty() => format!("Read the manual page {page}"),

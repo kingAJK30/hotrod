@@ -186,7 +186,7 @@ async fn hotrod() -> Hotrod {
     };
     let socket = tmp.path().join("api.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    let service = Arc::new(Service::new(agent, None, "scripted".into(), None));
+    let service = Arc::new(Service::new(agent, None, "scripted".into(), None, None));
     tokio::spawn(async move { axum::serve(listener, router(service)).await });
     let http = reqwest::Client::builder().unix_socket(socket).build().unwrap();
     Hotrod { system, _tmp: tmp, home, http, model }

@@ -52,7 +52,7 @@ impl Client {
         if let Some(b) = body {
             r = r.json(b);
         }
-        let r = r.send().await.context("Hotrod is not running. Start it with `hotrod-daemon`, or `systemctl --user start hotrod` if you installed the service")?;
+        let r = r.send().await.context("Hotrod is not running. Start it with `systemctl --user start hotrod`, or run `hotrod-daemon`. If it keeps stopping, `journalctl --user -u hotrod` says why")?;
         if r.status().is_success() {
             return Ok(r);
         }
@@ -194,6 +194,12 @@ async fn status(client: &Client) -> Result<bool> {
         println!("         This model is not on this computer, so your requests and file contents are sent there.");
     }
     println!("Sandbox  {}", s.sandbox_problem.as_ref().map_or("working".into(), |p| printable(p)));
+    println!("Files    found by name and text{}", s.meaning_problem.as_ref().map_or(", and by meaning".into(), |p| format!(". Not by meaning: {}", printable(p))));
+    println!("Windows  {}", s.desktop.as_ref().map_or("apps can be opened, but windows not seen on this desktop".into(), |d| format!("seen and placed through {}", printable(d))));
+    println!("History  {}", if s.records_activity { "apps and project folders, for 14 days" } else { "paused" });
+    if s.model_problem.as_ref().is_some_and(|p| p.contains("does not have")) {
+        println!("\nGet the model with: ollama pull {}", printable(&s.model));
+    }
     Ok(s.model_problem.is_none() && s.sandbox_problem.is_none())
 }
 

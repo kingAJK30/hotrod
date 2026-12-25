@@ -59,9 +59,9 @@ fn entry(id: &str, text: &str) -> Option<App> {
 pub fn apps(home: &Path) -> Vec<App> {
     let data = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
     let user = std::env::var("USER").unwrap_or_default();
-    let mut dirs = vec![home.join(".local/share"), home.join(".local/share/flatpak/exports/share")];
+    let mut dirs = vec![home.join(".local/share"), home.join(".local/share/flatpak/exports/share"), home.join(".nix-profile/share"), home.join(".local/state/nix/profile/share")];
     dirs.extend(data.split(':').filter(|d| !d.is_empty()).map(PathBuf::from));
-    dirs.extend([format!("/etc/profiles/per-user/{user}/share"), "/run/current-system/sw/share".into(), "/usr/local/share".into(), "/usr/share".into()].map(PathBuf::from));
+    dirs.extend([format!("/etc/profiles/per-user/{user}/share"), "/run/current-system/sw/share".into(), "/var/lib/flatpak/exports/share".into(), "/usr/local/share".into(), "/usr/share".into()].map(PathBuf::from));
     let mut out: Vec<App> = Vec::new();
     for dir in dirs {
         for e in fs::read_dir(dir.join("applications")).into_iter().flatten().flatten() {

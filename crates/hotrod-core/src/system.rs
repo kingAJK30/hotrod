@@ -23,6 +23,8 @@ pub enum Probe {
     /// A manual page on this computer, or the part of it that is about something.
     Manual { page: String, about: String },
     /// The user's files by name and by the text in documents. Without words, the latest ones.
+    /// How long the last start of the computer took, and what it waited for.
+    Boot,
     /// The open windows, where the desktop allows seeing them.
     Windows,
     /// Which apps and projects the user was in lately.

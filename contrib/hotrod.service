@@ -1,10 +1,14 @@
 [Unit]
 Description=Hotrod desktop agent
+ConditionUser=!@system
 
 [Service]
-ExecStart=%h/.nix-profile/bin/hotrod-daemon
+ExecStart=%h/.local/bin/hotrod-daemon
 Restart=on-failure
+RestartSec=5
 UMask=0077
+# A command that uses up the memory ends alone, without taking the service along.
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target

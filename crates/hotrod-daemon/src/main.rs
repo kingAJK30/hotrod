@@ -47,12 +47,25 @@ fn private_dir(path: &Path) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        None => {}
+        Some("--version" | "-V") => {
+            println!("hotrod-daemon {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some(_) => {
+            println!("The Hotrod service. It takes no options; settings are in ~/.config/hotrod/config.toml. Talk to it with `hotrod`.");
+            return Ok(());
+        }
+    }
     if rustix::process::geteuid().is_root() {
         bail!("Hotrod must not run as root");
     }
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).canonicalize()?;
     let (config_dir, data) = (folder("XDG_CONFIG_HOME", &home, ".config"), folder("XDG_DATA_HOME", &home, ".local/share"));
-    let config = Config::load(&config_dir.join("config.toml"))?;
+    // The system's settings count only for someone without their own.
+    let own = config_dir.join("config.toml");
+    let config = Config::load(if own.exists() { &own } else { Path::new("/etc/hotrod/config.toml") })?;
     private_dir(&data)?;
     let hidden = Arc::new(Hidden::new(&home, [data.clone(), config_dir].into_iter().chain(config.hidden.clone())));
 
@@ -80,7 +93,7 @@ async fn main() -> Result<()> {
         None if !server.is_local() => None,
         name => Some(Arc::new(Embedder { server: server.clone(), model: name.unwrap_or("nomic-embed-text").to_owned() })),
     };
-    let index = Arc::new(Index::new(home.clone(), hidden.clone(), shell.clone(), Some(&data.join("index.db")), config.files.contents, meaning)?);
+    let index = Arc::new(Index::new(home.clone(), hidden.clone(), shell.clone(), Some(&data.join("index.db")), config.files.contents, meaning.clone())?);
     let recorder_home = home.clone();
     let service = Arc::new(Service::new(
         Agent {
@@ -96,6 +109,7 @@ async fn main() -> Result<()> {
         Some(server),
         config.model.name,
         sandbox_problem,
+        meaning,
     ));
 
     let (cleaner, scratch) = (service.clone(), data.join("commands"));

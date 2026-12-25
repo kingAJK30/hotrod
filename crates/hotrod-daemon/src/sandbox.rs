@@ -79,7 +79,8 @@ impl Args {
 pub fn search_path() -> OsString {
     let user = std::env::var("USER").unwrap_or_default();
     let mut path = std::env::var_os("PATH").unwrap_or_default();
-    path.push(format!(":/run/current-system/sw/bin:/etc/profiles/per-user/{user}/bin:/usr/local/bin:/usr/bin:/bin"));
+    let home = std::env::var("HOME").unwrap_or_default();
+    path.push(format!(":{home}/.nix-profile/bin:{home}/.local/state/nix/profile/bin:{home}/.local/bin:/run/current-system/sw/bin:/etc/profiles/per-user/{user}/bin:/usr/local/bin:/usr/bin:/bin"));
     path
 }
 

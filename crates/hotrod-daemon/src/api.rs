@@ -16,6 +16,7 @@ use hotrod_core::api::{Answer, History, NewFact, NewTask, Problem, Recording, St
 use hotrod_core::store::{LoggedAction, Memory, Rule, Setup};
 use hotrod_core::task::Task;
 
+use crate::meaning::Meaning;
 use crate::model::Server;
 
 pub struct Service {
@@ -23,6 +24,7 @@ pub struct Service {
     pub server: Option<Arc<Server>>,
     pub model_name: String,
     pub sandbox_problem: Option<String>,
+    pub meaning: Option<Arc<dyn Meaning>>,
     tasks: Mutex<BTreeMap<i64, Arc<Task>>>,
 }
 
@@ -50,8 +52,8 @@ fn missing(what: &str) -> Error {
 }
 
 impl Service {
-    pub fn new(agent: Agent, server: Option<Arc<Server>>, model_name: String, sandbox_problem: Option<String>) -> Self {
-        Self { agent, server, model_name, sandbox_problem, tasks: Mutex::default() }
+    pub fn new(agent: Agent, server: Option<Arc<Server>>, model_name: String, sandbox_problem: Option<String>, meaning: Option<Arc<dyn Meaning>>) -> Self {
+        Self { agent, server, model_name, sandbox_problem, meaning, tasks: Mutex::default() }
     }
 
     fn task(&self, id: i64) -> Result<Arc<Task>, Error> {
@@ -94,6 +96,12 @@ async fn status(State(s): S) -> Json<Status> {
         model_is_local: s.server.as_ref().is_none_or(|m| m.is_local()),
         model_problem,
         sandbox_problem: s.sandbox_problem.clone(),
+        meaning_problem: match &s.meaning {
+            Some(m) => m.numbers(&["test".into()], true).await.err().map(|e| format!("{e:#}")),
+            None => Some("turned off, or the model server is on another computer".into()),
+        },
+        desktop: s.agent.system.windows().await.ok().flatten().map(|_| "sway".into()),
+        records_activity: s.agent.store.records_activity().unwrap_or(false),
     })
 }
 
