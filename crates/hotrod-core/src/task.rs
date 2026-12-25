@@ -1,18 +1,22 @@
 //! A running task as clients see it: a list of events, and at most one open question.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::action::{Risk, Scope};
+use crate::store::Belongs;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     /// Waiting for another task to finish with the model.
     Queued,
+    /// What the task is about. `new` if the chat was about something else before.
+    Subject { id: i64, title: String, new: bool },
     /// The model is working and has nothing to show yet.
     Thinking,
     Text { text: String },
@@ -25,6 +29,9 @@ pub enum Event {
         risk: Risk,
         #[serde(default)]
         diff: Option<String>,
+        /// It puts something on the user's screen, so a client that covers the screen should make room.
+        #[serde(default)]
+        opens: bool,
     },
     ActionFinished { action: i64, ok: bool, result: String, can_undo: bool },
     Question(Question),
@@ -46,7 +53,7 @@ pub struct Question {
     pub preview: String,
     pub risk: Risk,
     pub widest: Scope,
-    /// What a yes for the conversation or for always would allow, in words. Empty if only once is offered.
+    /// What a yes for the subject or for always would allow, in words. Empty if only once is offered.
     #[serde(default)]
     pub covers: String,
     /// Why the question is asked again, or what is special about it.
@@ -75,18 +82,44 @@ impl Stop {
     }
 }
 
+/// What the user did with a question: words, or a button that needs no interpreting.
+#[derive(Debug, Clone, Default)]
+pub struct Said {
+    pub text: String,
+    pub choice: Option<Choice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    Once,
+    Subject,
+    Always,
+    No,
+}
+
 pub struct Task {
     pub id: i64,
-    pub conversation: i64,
+    pub belongs: Belongs,
+    /// Settled once [`Event::Subject`] is out.
+    subject: AtomicI64,
     pub cancel: CancellationToken,
     events: Mutex<Vec<Event>>,
     count: watch::Sender<usize>,
-    open: Mutex<Option<(u64, oneshot::Sender<String>)>>,
+    open: Mutex<Option<(u64, oneshot::Sender<Said>)>>,
 }
 
 impl Task {
-    pub fn new(id: i64, conversation: i64) -> Self {
-        Self { id, conversation, cancel: CancellationToken::new(), events: Mutex::default(), count: watch::Sender::new(0), open: Mutex::default() }
+    pub fn new(id: i64, subject: i64, belongs: Belongs) -> Self {
+        Self { id, belongs, subject: AtomicI64::new(subject), cancel: CancellationToken::new(), events: Mutex::default(), count: watch::Sender::new(0), open: Mutex::default() }
+    }
+
+    pub fn subject(&self) -> i64 {
+        self.subject.load(Ordering::Relaxed)
+    }
+
+    pub fn set_subject(&self, id: i64) {
+        self.subject.store(id, Ordering::Relaxed);
     }
 
     pub fn emit(&self, event: Event) {
@@ -110,7 +143,7 @@ impl Task {
     }
 
     /// Ask the user and wait for their words. `question.question` is filled in here.
-    pub async fn ask(&self, mut question: Question) -> (u64, String) {
+    pub async fn ask(&self, mut question: Question) -> (u64, Said) {
         let (tx, rx) = oneshot::channel();
         question.question = self.events.lock().unwrap().len() as u64;
         let id = question.question;
@@ -124,10 +157,10 @@ impl Task {
     }
 
     /// Answer the open question. Returns false if `question` is no longer the open one.
-    pub fn reply(&self, question: u64, text: String) -> bool {
+    pub fn reply(&self, question: u64, said: Said) -> bool {
         let mut open = self.open.lock().unwrap();
         match open.take() {
-            Some((id, tx)) if id == question => tx.send(text).is_ok(),
+            Some((id, tx)) if id == question => tx.send(said).is_ok(),
             other => {
                 *open = other;
                 false

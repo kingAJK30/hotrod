@@ -3,6 +3,7 @@
 
 use hotrod_core::action::Scope;
 use hotrod_core::approval::{Verdict, interpret};
+use hotrod_core::subject::{Current, read};
 use hotrod_daemon::config::ModelConfig;
 use hotrod_daemon::model::Server;
 
@@ -58,4 +59,37 @@ async fn reads_replies() {
     }
     println!("\nWRONG APPROVALS: {}\n{}", wrong_yes.len(), wrong_yes.join("\n"));
     assert!(wrong_yes.is_empty());
+}
+
+/// `SET=fresh` and `SET=hard` run the chats the prompt was not tuned on.
+#[tokio::test]
+#[ignore = "needs the model"]
+async fn spots_a_new_subject() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        title: String,
+        turns: Vec<(String, String)>,
+        next: String,
+        same: bool,
+        /// Seconds since the last message.
+        #[serde(default)]
+        ago: u64,
+    }
+    let model = Server::new(ModelConfig::default()).unwrap();
+    let set = std::env::var("SET").unwrap_or("tuned".into());
+    let cases: Vec<Case> = serde_json::from_str(match set.as_str() {
+        "fresh" => include_str!("../../hotrod-core/tests/subjects_fresh.json"),
+        "hard" => include_str!("../../hotrod-core/tests/subjects_hard.json"),
+        _ => include_str!("../../hotrod-core/tests/subjects_tuned.json"),
+    }).unwrap();
+    let (all, mut wrong) = (cases.len(), 0);
+    let start = std::time::Instant::now();
+    for c in cases {
+        let current = Current { title: c.title.clone(), turns: c.turns, ago: std::time::Duration::from_secs(c.ago) };
+        let r = read(&model, Some(&current), &c.next).await.unwrap();
+        wrong += usize::from(r.same != c.same);
+        println!("{} {} [{}] {:?} -> {}", if r.same == c.same { "     " } else { "WRONG" }, if r.same { "same" } else { "new " }, c.title, c.next, r.title);
+    }
+    println!("{set}: {} of {all} right, {:.2}s each", all - wrong, start.elapsed().as_secs_f32() / all as f32);
+    assert!(wrong * 10 <= all, "more than one in ten wrong");
 }

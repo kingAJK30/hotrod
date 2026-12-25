@@ -1,0 +1,506 @@
+[
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "does it work with the leap year test too",
+  "same": true
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "write a changelog entry for this",
+  "same": true
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "hm are you sure",
+  "same": true
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "my screen flickers sometimes",
+  "same": false
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "rename my resume to resume-2027.pdf",
+  "same": false
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "how tall is mount everest",
+  "same": false
+ },
+ {
+  "title": "Quiet speakers",
+  "turns": [
+   [
+    "why is my sound so quiet",
+    "Your speakers were at 20%. Do you want them louder?"
+   ]
+  ],
+  "next": "no leave it",
+  "same": true
+ },
+ {
+  "title": "Quiet speakers",
+  "turns": [
+   [
+    "why is my sound so quiet",
+    "Your speakers were at 20%. Do you want them louder?"
+   ]
+  ],
+  "next": "why was it at 20 in the first place",
+  "same": true
+ },
+ {
+  "title": "Quiet speakers",
+  "turns": [
+   [
+    "why is my sound so quiet",
+    "Your speakers were at 20%. Do you want them louder?"
+   ]
+  ],
+  "next": "go to 60 then",
+  "same": true
+ },
+ {
+  "title": "Quiet speakers",
+  "turns": [
+   [
+    "why is my sound so quiet",
+    "Your speakers were at 20%. Do you want them louder?"
+   ]
+  ],
+  "next": "clone the ripgrep repo into ~/src",
+  "same": false
+ },
+ {
+  "title": "Quiet speakers",
+  "turns": [
+   [
+    "why is my sound so quiet",
+    "Your speakers were at 20%. Do you want them louder?"
+   ]
+  ],
+  "next": "my printer isn't printing",
+  "same": false
+ },
+ {
+  "title": "High memory use",
+  "turns": [
+   [
+    "what's eating my RAM?",
+    "Firefox uses 6.2 GB over 41 tabs, and Blender uses 3.1 GB."
+   ],
+   [
+    "close blender",
+    "Blender is closed."
+   ]
+  ],
+  "next": "which tabs are the worst",
+  "same": true
+ },
+ {
+  "title": "High memory use",
+  "turns": [
+   [
+    "what's eating my RAM?",
+    "Firefox uses 6.2 GB over 41 tabs, and Blender uses 3.1 GB."
+   ],
+   [
+    "close blender",
+    "Blender is closed."
+   ]
+  ],
+  "next": "is 32 gb enough for that",
+  "same": true
+ },
+ {
+  "title": "High memory use",
+  "turns": [
+   [
+    "what's eating my RAM?",
+    "Firefox uses 6.2 GB over 41 tabs, and Blender uses 3.1 GB."
+   ],
+   [
+    "close blender",
+    "Blender is closed."
+   ]
+  ],
+  "next": "reopen blender",
+  "same": true
+ },
+ {
+  "title": "High memory use",
+  "turns": [
+   [
+    "what's eating my RAM?",
+    "Firefox uses 6.2 GB over 41 tabs, and Blender uses 3.1 GB."
+   ],
+   [
+    "close blender",
+    "Blender is closed."
+   ]
+  ],
+  "next": "who won the world cup in 2022",
+  "same": false
+ },
+ {
+  "title": "High memory use",
+  "turns": [
+   [
+    "what's eating my RAM?",
+    "Firefox uses 6.2 GB over 41 tabs, and Blender uses 3.1 GB."
+   ],
+   [
+    "close blender",
+    "Blender is closed."
+   ]
+  ],
+  "next": "fix the typo in my cover letter",
+  "same": false
+ },
+ {
+  "title": "Biology exam file",
+  "turns": [
+   [
+    "where's my biology final from last spring",
+    "It is ~/Documents/school/bio-final-2026.pdf."
+   ]
+  ],
+  "next": "does it have the answers in it?",
+  "same": true
+ },
+ {
+  "title": "Biology exam file",
+  "turns": [
+   [
+    "where's my biology final from last spring",
+    "It is ~/Documents/school/bio-final-2026.pdf."
+   ]
+  ],
+  "next": "copy it to my desktop",
+  "same": true
+ },
+ {
+  "title": "Biology exam file",
+  "turns": [
+   [
+    "where's my biology final from last spring",
+    "It is ~/Documents/school/bio-final-2026.pdf."
+   ]
+  ],
+  "next": "summarize it",
+  "same": true
+ },
+ {
+  "title": "Biology exam file",
+  "turns": [
+   [
+    "where's my biology final from last spring",
+    "It is ~/Documents/school/bio-final-2026.pdf."
+   ]
+  ],
+  "next": "update my system",
+  "same": false
+ },
+ {
+  "title": "Biology exam file",
+  "turns": [
+   [
+    "where's my biology final from last spring",
+    "It is ~/Documents/school/bio-final-2026.pdf."
+   ]
+  ],
+  "next": "what windows do i have open",
+  "same": false
+ },
+ {
+  "title": "Slow startup",
+  "turns": [
+   [
+    "why does my computer take so long to start",
+    "It took 48 seconds. 31 of them were spent waiting for the network."
+   ]
+  ],
+  "next": "is that normal",
+  "same": true
+ },
+ {
+  "title": "Slow startup",
+  "turns": [
+   [
+    "why does my computer take so long to start",
+    "It took 48 seconds. 31 of them were spent waiting for the network."
+   ]
+  ],
+  "next": "ok do it",
+  "same": true
+ },
+ {
+  "title": "Slow startup",
+  "turns": [
+   [
+    "why does my computer take so long to start",
+    "It took 48 seconds. 31 of them were spent waiting for the network."
+   ]
+  ],
+  "next": "how long did it take last week",
+  "same": true
+ },
+ {
+  "title": "Slow startup",
+  "turns": [
+   [
+    "why does my computer take so long to start",
+    "It took 48 seconds. 31 of them were spent waiting for the network."
+   ]
+  ],
+  "next": "find that recipe for lentil soup",
+  "same": false
+ },
+ {
+  "title": "Slow startup",
+  "turns": [
+   [
+    "why does my computer take so long to start",
+    "It took 48 seconds. 31 of them were spent waiting for the network."
+   ]
+  ],
+  "next": "format the code in ~/engine",
+  "same": false
+ },
+ {
+  "title": "Portfolio website",
+  "turns": [
+   [
+    "make me a simple portfolio page in ~/portfolio",
+    "I made ~/portfolio/index.html and style.css."
+   ]
+  ],
+  "next": "looks great, open it in the browser",
+  "same": true
+ },
+ {
+  "title": "Portfolio website",
+  "turns": [
+   [
+    "make me a simple portfolio page in ~/portfolio",
+    "I made ~/portfolio/index.html and style.css."
+   ]
+  ],
+  "next": "the text is too small on my phone",
+  "same": true
+ },
+ {
+  "title": "Portfolio website",
+  "turns": [
+   [
+    "make me a simple portfolio page in ~/portfolio",
+    "I made ~/portfolio/index.html and style.css."
+   ]
+  ],
+  "next": "put it in git",
+  "same": true
+ },
+ {
+  "title": "Portfolio website",
+  "turns": [
+   [
+    "make me a simple portfolio page in ~/portfolio",
+    "I made ~/portfolio/index.html and style.css."
+   ]
+  ],
+  "next": "is bluetooth on",
+  "same": false
+ },
+ {
+  "title": "Portfolio website",
+  "turns": [
+   [
+    "make me a simple portfolio page in ~/portfolio",
+    "I made ~/portfolio/index.html and style.css."
+   ]
+  ],
+  "next": "did my backup run last night",
+  "same": false
+ },
+ {
+  "title": "Headphones under $100",
+  "turns": [
+   [
+    "which headphones are good for under 100 dollars?",
+    "Reviewers like two models: one is lighter, the other sounds better."
+   ]
+  ],
+  "next": "which one has better battery life",
+  "same": true
+ },
+ {
+  "title": "Headphones under $100",
+  "turns": [
+   [
+    "which headphones are good for under 100 dollars?",
+    "Reviewers like two models: one is lighter, the other sounds better."
+   ]
+  ],
+  "next": "where can i buy the lighter one",
+  "same": true
+ },
+ {
+  "title": "Headphones under $100",
+  "turns": [
+   [
+    "which headphones are good for under 100 dollars?",
+    "Reviewers like two models: one is lighter, the other sounds better."
+   ]
+  ],
+  "next": "make a folder for my chemistry notes",
+  "same": false
+ },
+ {
+  "title": "Installing GIMP",
+  "turns": [
+   [
+    "add gimp to my nixos config",
+    "I added gimp to the packages in configuration.nix. You still have to rebuild."
+   ]
+  ],
+  "next": "actually use krita instead",
+  "same": true
+ },
+ {
+  "title": "Installing GIMP",
+  "turns": [
+   [
+    "add gimp to my nixos config",
+    "I added gimp to the packages in configuration.nix. You still have to rebuild."
+   ]
+  ],
+  "next": "it says attribute missing",
+  "same": true
+ },
+ {
+  "title": "Installing GIMP",
+  "turns": [
+   [
+    "add gimp to my nixos config",
+    "I added gimp to the packages in configuration.nix. You still have to rebuild."
+   ]
+  ],
+  "next": "is my cpu running hot",
+  "same": false
+ },
+ {
+  "title": "Installing GIMP",
+  "turns": [
+   [
+    "add gimp to my nixos config",
+    "I added gimp to the packages in configuration.nix. You still have to rebuild."
+   ]
+  ],
+  "next": "translate 'good morning' to japanese",
+  "same": false
+ },
+ {
+  "title": "Trip photos",
+  "turns": [
+   [
+    "rename the photos in ~/Pictures/trip by date",
+    "I renamed 84 photos."
+   ]
+  ],
+  "next": "undo",
+  "same": true
+ },
+ {
+  "title": "Trip photos",
+  "turns": [
+   [
+    "rename the photos in ~/Pictures/trip by date",
+    "I renamed 84 photos."
+   ]
+  ],
+  "next": "now make a zip of them",
+  "same": true
+ },
+ {
+  "title": "Trip photos",
+  "turns": [
+   [
+    "rename the photos in ~/Pictures/trip by date",
+    "I renamed 84 photos."
+   ]
+  ],
+  "next": "what does the error in ~/shop mean",
+  "same": false
+ },
+ {
+  "title": "Weather in Bergen",
+  "turns": [
+   [
+    "will it rain in bergen tomorrow",
+    "Yes, light rain in the afternoon, 7 degrees."
+   ]
+  ],
+  "next": "should i bring an umbrella",
+  "same": true
+ },
+ {
+  "title": "Weather in Bergen",
+  "turns": [
+   [
+    "will it rain in bergen tomorrow",
+    "Yes, light rain in the afternoon, 7 degrees."
+   ]
+  ],
+  "next": "open spotify",
+  "same": false
+ },
+ {
+  "title": "Weather in Bergen",
+  "turns": [
+   [
+    "will it rain in bergen tomorrow",
+    "Yes, light rain in the afternoon, 7 degrees."
+   ]
+  ],
+  "next": "remind me what we did about the slow startup",
+  "same": false
+ }
+]

@@ -29,6 +29,8 @@ pub enum Probe {
     Windows,
     /// Which apps and projects the user was in lately.
     Activity { days: u32 },
+    /// What was said earlier in the chat.
+    Chat { words: Vec<String> },
     /// `about` describes them, to search by meaning.
     Files { words: Vec<String>, about: String, folder: Option<PathBuf>, days: Option<u64> },
 }

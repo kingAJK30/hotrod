@@ -7,6 +7,11 @@
 //! | `GET /v1/tasks/{id}/events` | [`crate::task::Event`]s as a live stream, from the beginning |
 //! | `POST /v1/tasks/{id}/reply` | [`Answer`] to the open question; 409 if it is no longer open |
 //! | `POST /v1/tasks/{id}/cancel` | |
+//! | `GET /v1/chat?before=&limit=`, `DELETE /v1/chat` | [`crate::store::Turn`]s of the one chat, oldest first |
+//! | `GET /v1/chat/search?q=` | turns with these words, best first |
+//! | `GET /v1/subjects`, `POST /v1/subjects` | the chat's bookmarks; [`NewSubject`] starts one at a message, 409 if one starts there |
+//! | `PUT /v1/subjects/{id}`, `DELETE /v1/subjects/{id}` | [`NewTitle`]; deleting also deletes what was said |
+//! | `POST /v1/subjects/{id}/join` | remove only the bookmark, joining it with the subject before it |
 //! | `GET /v1/actions`, `DELETE /v1/actions` | the action log |
 //! | `GET /v1/actions/{id}` | one action's details and full output, as text |
 //! | `POST /v1/undo` | [`UndoRequest`] to [`Undone`] |
@@ -40,20 +45,41 @@ pub struct Status {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NewTask {
     pub text: String,
-    /// Continue an earlier conversation.
-    pub conversation: Option<i64>,
+    /// Go on with this subject. Otherwise Hotrod finds out itself whether the message starts a new one.
+    #[serde(default)]
+    pub subject: Option<i64>,
+    /// Start a new subject in any case.
+    #[serde(default)]
+    pub new_subject: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Started {
     pub task: i64,
-    pub conversation: i64,
+}
+
+/// Everything from this task on, up to where the subject ends now, becomes a subject of its own.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NewSubject {
+    pub task: i64,
+    /// Taken from the message if not given.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NewTitle {
+    pub title: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Answer {
     pub question: u64,
+    #[serde(default)]
     pub text: String,
+    /// A button. It counts as exactly this, where words are interpreted.
+    #[serde(default)]
+    pub choice: Option<crate::task::Choice>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

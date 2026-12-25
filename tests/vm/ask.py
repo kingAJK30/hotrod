@@ -18,7 +18,7 @@ def request(method, path, body=None):
     return c.getresponse()
 
 
-task = json.load(request("POST", "tasks", {"text": "call: " + sys.argv[1], "conversation": None}))["task"]
+task = json.load(request("POST", "tasks", {"text": "call: " + sys.argv[1], "new_subject": True}))["task"]
 asked, answer = [], ""
 for line in request("GET", f"tasks/{task}/events"):
     if line.startswith(b"data:"):

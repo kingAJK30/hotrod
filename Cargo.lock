@@ -606,14 +606,26 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures-util",
+ "hotrod-client",
  "hotrod-core",
- "reqwest",
  "rustix",
  "rustyline",
  "serde",
  "serde_json",
  "tokio",
  "unicode-width",
+]
+
+[[package]]
+name = "hotrod-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "hotrod-core",
+ "reqwest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

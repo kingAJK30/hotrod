@@ -9,14 +9,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use hotrod_core::agent::{Agent, Limits};
-use hotrod_core::api::{Answer, NewTask, Started, UndoRequest};
+use hotrod_core::api::{Answer, NewSubject, NewTask, NewTitle, Started, UndoRequest};
 use hotrod_core::files::Files;
 use hotrod_core::hidden::Hidden;
 use hotrod_core::model::{Model, Reply, Request, Role, Sink, ToolCall};
 use hotrod_core::command::Output;
-use hotrod_core::store::{LoggedAction, Memory, Rule, Setup, Store};
+use hotrod_core::store::{LoggedAction, Memory, Rule, Setup, Store, Subject, Turn};
 use hotrod_core::system::{AudioChange, AudioDevice, Place, Probe, PushPlan, ServiceVerb, System, Window};
-use hotrod_core::task::{Event, Question, Stop};
+use hotrod_core::task::{Choice, Event, Question, Stop};
 use hotrod_daemon::api::{Service, router};
 use hotrod_daemon::sandbox::Sandbox;
 use serde_json::{Value, json};
@@ -26,6 +26,10 @@ use tokio::sync::{Semaphore, mpsc};
 struct Script {
     replies: Mutex<VecDeque<Reply>>,
     verdict: Mutex<&'static str>,
+    /// Whether messages go on with the current subject, and what they are about.
+    about: Mutex<(bool, &'static str)>,
+    /// Everything the model was given last.
+    given: Mutex<Vec<String>>,
     /// Tool results the model was given.
     results: Mutex<Vec<String>>,
 }
@@ -33,9 +37,14 @@ struct Script {
 #[async_trait]
 impl Model for Script {
     async fn chat(&self, r: &Request, on_text: &mut Sink<'_>) -> anyhow::Result<Reply> {
+        if r.schema.as_ref().is_some_and(|s| !s["properties"]["same_subject"].is_null()) {
+            let (same, title) = *self.about.lock().unwrap();
+            return Ok(Reply { content: json!({ "title": title, "same_subject": same }).to_string(), ..Default::default() });
+        }
         if r.schema.is_some() {
             return Ok(Reply { content: json!({ "verdict": *self.verdict.lock().unwrap() }).to_string(), ..Default::default() });
         }
+        *self.given.lock().unwrap() = r.messages.iter().filter(|m| m.role != Role::System).map(|m| m.content.clone()).collect();
         if let Some(m) = r.messages.iter().rfind(|m| m.role == Role::Tool) {
             self.results.lock().unwrap().push(m.content.clone());
         }
@@ -158,11 +167,17 @@ struct Hotrod {
 
 struct Running {
     id: i64,
-    conversation: i64,
+    subject: i64,
+    title: String,
+    new: bool,
     events: mpsc::UnboundedReceiver<Event>,
 }
 
 async fn hotrod() -> Hotrod {
+    hotrod_with(Limits { steps: 8, ..Limits::default() }).await
+}
+
+async fn hotrod_with(limits: Limits) -> Hotrod {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap().join("home");
     for (f, text) in [("proj/main.rs", "one\ntwo\n"), ("notes/a.md", "hello\n"), ("proj/.env", "TOPSECRET")] {
@@ -172,7 +187,7 @@ async fn hotrod() -> Hotrod {
     let data = home.join(".local/share/hotrod");
     fs::create_dir_all(&data).unwrap();
     let hidden = Arc::new(Hidden::new(&home, [data.clone()]));
-    let model = Arc::new(Script { replies: Mutex::default(), verdict: Mutex::new("once"), results: Mutex::default() });
+    let model = Arc::new(Script { replies: Mutex::default(), verdict: Mutex::new("once"), about: Mutex::new((true, "A subject")), given: Mutex::default(), results: Mutex::default() });
     let system = Arc::new(Pretend { default: Mutex::new("HDMI Stereo".into()), ..Default::default() });
     let agent = Agent {
         system: system.clone(),
@@ -180,9 +195,10 @@ async fn hotrod() -> Hotrod {
         shell: Arc::new(Sandbox::new(home.clone(), hidden.clone(), data.join("commands")).unwrap()),
         files: Files::new(home.clone(), hidden, data.join("backups")),
         store: Arc::new(Store::open(&data.join("hotrod.db")).unwrap()),
-        limits: Limits { steps: 8, ..Limits::default() },
+        limits,
         turn: Arc::new(Semaphore::new(1)),
         sessions: Default::default(),
+        reading: Default::default(),
     };
     let socket = tmp.path().join("api.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -212,12 +228,19 @@ impl Hotrod {
         self.http.get(format!("http://hotrod/v1/{path}")).send().await.unwrap().json().await.unwrap()
     }
     async fn start(&self, text: &str) -> Running {
-        self.go_on(text, None).await
+        self.send(NewTask { text: text.into(), subject: None, new_subject: true }).await
     }
-    async fn go_on(&self, text: &str, conversation: Option<i64>) -> Running {
-        let s: Started = self.post("tasks", NewTask { text: text.into(), conversation }).await.json().await.unwrap();
+    async fn go_on(&self, text: &str, subject: i64) -> Running {
+        self.send(NewTask { text: text.into(), subject: Some(subject), new_subject: false }).await
+    }
+    /// Just say something, and leave it to Hotrod what it is about.
+    async fn say(&self, text: &str) -> Running {
+        self.send(NewTask { text: text.into(), subject: None, new_subject: false }).await
+    }
+    async fn send(&self, new: NewTask) -> Running {
+        let s: Started = self.post("tasks", new).await.json().await.unwrap();
         let mut stream = self.http.get(format!("http://hotrod/v1/tasks/{}/events", s.task)).send().await.unwrap().bytes_stream();
-        let (tx, events) = mpsc::unbounded_channel();
+        let (tx, mut events) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             let mut buffer = String::new();
             while let Some(Ok(c)) = stream.next().await {
@@ -229,10 +252,14 @@ impl Hotrod {
                 }
             }
         });
-        Running { id: s.task, conversation: s.conversation, events }
+        let Some(Event::Subject { id: subject, title, new }) = events.recv().await else { panic!("every task starts with its subject") };
+        Running { id: s.task, subject, title, new, events }
     }
     async fn reply(&self, r: &Running, q: &Question, text: &str) -> u16 {
-        self.post(&format!("tasks/{}/reply", r.id), Answer { question: q.question, text: text.into() }).await.status().as_u16()
+        self.post(&format!("tasks/{}/reply", r.id), Answer { question: q.question, text: text.into(), choice: None }).await.status().as_u16()
+    }
+    async fn press(&self, r: &Running, q: &Question, choice: Choice) -> u16 {
+        self.post(&format!("tasks/{}/reply", r.id), Answer { question: q.question, text: String::new(), choice: Some(choice) }).await.status().as_u16()
     }
     async fn undo(&self) -> u16 {
         self.post("undo", UndoRequest { action: None }).await.status().as_u16()
@@ -579,7 +606,7 @@ async fn a_trusted_project_runs_its_commands_but_source_changes_are_still_shown(
     let mut t = h.start("format it").await;
     let q = t.question().await;
     assert!(q.covers.contains("any command inside ~/proj") && q.covers.contains("still shown"), "{}", q.covers);
-    h.reply(&t, &q, "yes for this conversation").await;
+    h.reply(&t, &q, "yes for this subject").await;
     // The yes to the command is not a yes to what it does to the source.
     let q = t.question().await;
     assert!(q.summary.starts_with("Change ~/proj/main.rs, as") && q.preview.contains("-two\n+2"), "{} {}", q.summary, q.preview);
@@ -587,7 +614,7 @@ async fn a_trusted_project_runs_its_commands_but_source_changes_are_still_shown(
     h.reply(&t, &q, "yes").await;
     t.finish().await;
     assert_eq!(h.text("proj/main.rs"), "one\n2\n");
-    let chat = Some(t.conversation);
+    let chat = t.subject;
 
     // From now on only the diff is a question, and a no leaves the file alone.
     h.script([run("rm main.rs && true && echo gone")]);
@@ -682,7 +709,7 @@ async fn a_new_project_is_made_and_deleted_without_a_question() {
     ]);
     let mut t = h.start("Start a new C project in ~/Downloads called demoapp").await;
     let mut diffs = Vec::new();
-    let (mut failed, conversation) = (0, t.conversation);
+    let (mut failed, subject) = (0, t.subject);
     loop {
         match t.next().await {
             Event::Question(q) => panic!("asked: {}", q.summary),
@@ -700,19 +727,19 @@ async fn a_new_project_is_made_and_deleted_without_a_question() {
     }
     assert!(h.system.done.lock().unwrap().is_empty() && h.home.join("Downloads/demoapp/built").exists());
 
-    // The user's own file is still a question, also in the same conversation.
+    // The user's own file is still a question, also about the same subject.
     h.script([edit()]);
-    let mut t = h.go_on("and fix main.rs", Some(conversation)).await;
+    let mut t = h.go_on("and fix main.rs", subject).await;
     let q = t.question().await;
     h.reply(&t, &q, "no").await;
     t.finish().await;
 
     h.script([call("delete_file", json!({ "path": "~/Downloads/demoapp" }))]);
-    h.go_on("now please deletes the demoapp directory you made", Some(conversation)).await.finish().await;
+    h.go_on("now please deletes the demoapp directory you made", subject).await.finish().await;
     assert!(!h.home.join("Downloads/demoapp").exists());
     assert_eq!(h.undo().await, 200);
     assert_eq!(h.text("Downloads/demoapp/main.c"), "int main() {}\n");
-    // Another conversation did not make it.
+    // Under another subject it is not Hotrod's own any more.
     h.script([call("write_file", json!({ "path": "~/Downloads/demoapp/main.c", "content": "x" }))]);
     h.start("x").await.question().await;
 }
@@ -727,15 +754,15 @@ async fn a_yes_for_a_folder_covers_its_files_and_nothing_else() {
     let mut t = h.start("x").await;
     let q = t.question().await;
     assert!(q.covers.contains("any file in ~/proj,"), "{}", q.covers);
-    h.reply(&t, &q, "yes for this conversation").await;
+    h.reply(&t, &q, "yes for this subject").await;
     let q = t.question().await;
     assert_eq!((q.summary.as_str(), q.covers.as_str()), ("Write ~/proj/.github/ci.yml", ""));
     h.reply(&t, &q, "no").await;
     t.finish().await;
     assert_eq!(h.text("proj/src/b.rs"), "new");
-    // It lasts for the conversation, not beyond.
+    // It lasts for the subject, not beyond.
     h.script([write("proj/c.rs")]);
-    h.go_on("x", Some(t.conversation)).await.finish().await;
+    h.go_on("x", t.subject).await.finish().await;
     h.script([write("proj/d.rs")]);
     h.read_as("always");
     let mut t = h.start("x").await;
@@ -836,4 +863,119 @@ async fn log_lines_reach_the_model_without_secrets() {
     h.start("x").await.finish().await;
     let r = h.last_result();
     assert!(r.contains("usb") && !r.contains("hunter2"), "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_chat_with_bookmarks() {
+    let h = hotrod().await;
+    let about = |same, title| *h.model.about.lock().unwrap() = (same, title);
+    let bookmarks = async || h.get::<Vec<Subject>>("subjects").await.into_iter().map(|b| b.title).collect::<Vec<_>>();
+
+    about(false, "Quiet speakers");
+    let mut a = h.say("why is my sound so quiet").await;
+    assert!(a.new && a.title == "Quiet speakers");
+    a.finish().await;
+    about(true, "Louder speakers");
+    let mut b = h.say("louder").await;
+    b.finish().await;
+    assert!(!b.new && b.subject == a.subject && b.title == "Quiet speakers");
+    assert_eq!(*h.model.given.lock().unwrap(), ["why is my sound so quiet", "Finished.", "louder"]);
+
+    // Another subject starts without what was said before, but it can be looked up.
+    about(false, "Bee essay");
+    h.script([call("search_chat", json!({ "words": ["sound", "speakers"] }))]);
+    let mut c = h.say("where is my essay, and what did we do about the sound?").await;
+    c.finish().await;
+    assert!(c.new && c.subject != a.subject);
+    let given = h.model.given.lock().unwrap().clone();
+    assert!(given[0].starts_with("where is my essay") && h.last_result().contains("User: why is my sound so quiet") && !h.last_result().contains("where is my essay"), "{given:?}");
+    assert_eq!(bookmarks().await, ["Bee essay", "Quiet speakers"]);
+
+    // Going on with an old one puts it at the end of the chat.
+    let mut d = h.go_on("still quiet", a.subject).await;
+    d.finish().await;
+    assert_eq!(h.model.given.lock().unwrap().len(), 5);
+    assert_eq!(bookmarks().await, ["Quiet speakers", "Bee essay"]);
+    let chat: Vec<Turn> = h.get("chat?limit=3").await;
+    assert_eq!(chat.iter().map(|t| (t.task, t.subject)).collect::<Vec<_>>(), [(b.id, a.subject), (c.id, c.subject), (d.id, a.subject)]);
+    assert_eq!(chat[1].actions.len(), 1);
+    assert_eq!(h.get::<Vec<Turn>>("chat/search?q=ESSAY%20bees").await.len(), 1);
+
+    // The user can correct what Hotrod made of it.
+    let put = async |path: String, body: Value| h.http.put(format!("http://hotrod/v1/{path}")).json(&body).send().await.unwrap().status().as_u16();
+    assert_eq!(h.post("subjects", NewSubject { task: a.id, title: None }).await.status().as_u16(), 409);
+    let new: i64 = h.post("subjects", NewSubject { task: d.id, title: None }).await.json().await.unwrap();
+    assert_eq!(bookmarks().await[0], "still quiet");
+    assert_eq!(put(format!("subjects/{new}"), json!(NewTitle { title: "Broken speakers".into() })).await, 204);
+    assert_eq!(bookmarks().await[0], "Broken speakers");
+    assert_eq!(h.post(&format!("subjects/{new}/join"), ()).await.status().as_u16(), 204);
+    assert_eq!(h.post(&format!("subjects/{}/join", a.subject), ()).await.status().as_u16(), 409);
+    assert_eq!(bookmarks().await, ["Bee essay", "Quiet speakers"]);
+    assert_eq!(h.post("tasks", NewTask { text: "x".into(), subject: Some(99), new_subject: false }).await.status().as_u16(), 404);
+
+    let delete = async |path: String| h.http.delete(format!("http://hotrod/v1/{path}")).send().await.unwrap().status().as_u16();
+    assert_eq!(delete(format!("subjects/{}", c.subject)).await, 204);
+    assert_eq!((bookmarks().await, h.get::<Vec<LoggedAction>>("actions").await.len()), (vec!["Quiet speakers".to_owned()], 0));
+    assert_eq!(delete("chat".into()).await, 204);
+    assert!(h.get::<Vec<Turn>>("chat").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_for_the_subject_ends_with_it() {
+    let write = |p: &str| call("write_file", json!({ "path": p, "content": "new" }));
+    let allowed = async |h: &Hotrod| {
+        *h.model.about.lock().unwrap() = (true, "x");
+        h.read_as("task");
+        h.script([write("proj/a.rs")]);
+        let mut t = h.say("x").await;
+        let q = t.question().await;
+        h.reply(&t, &q, "yes for this subject").await;
+        t.finish().await;
+        t.subject
+    };
+    let h = hotrod().await;
+    let first = allowed(&h).await;
+    h.script([write("proj/b.rs")]);
+    h.say("more").await.finish().await;
+    // Another subject in between ends it, also for coming back.
+    *h.model.about.lock().unwrap() = (false, "y");
+    h.say("something else").await.finish().await;
+    h.script([write("proj/c.rs")]);
+    let mut t = h.go_on("more", first).await;
+    let q = t.question().await;
+    // While a task waits, its subject stays as it is.
+    assert_eq!(h.post(&format!("subjects/{first}/join"), ()).await.status().as_u16(), 409);
+    h.reply(&t, &q, "no").await;
+    t.finish().await;
+
+    let h = hotrod_with(Limits { steps: 8, quiet: Duration::ZERO, ..Limits::default() }).await;
+    allowed(&h).await;
+    h.script([write("proj/b.rs")]);
+    h.say("more, after a long time").await.question().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_button_means_what_it_says_and_no_more() {
+    let h = hotrod().await;
+    let commit = || call("run_as_root", json!({ "command": "ls /root", "reason": "" }));
+    // The model has no part in it, whatever it would read.
+    h.read_as("always");
+    h.script([commit()]);
+    let mut t = h.start("x").await;
+    let q = t.question().await;
+    assert_eq!(h.press(&t, &q, Choice::Always).await, 204);
+    let q = t.question().await;
+    assert!(q.note.is_some() && h.system.done.lock().unwrap().is_empty(), "a button that was not offered does nothing");
+    h.press(&t, &q, Choice::No).await;
+    t.finish().await;
+    assert!(h.system.done.lock().unwrap().is_empty());
+
+    h.script([edit(), call("write_file", json!({ "path": "proj/b.rs", "content": "" }))]);
+    let mut t = h.start("x").await;
+    let q = t.question().await;
+    h.press(&t, &q, Choice::Subject).await;
+    t.finish().await;
+    assert!(h.home.join("proj/b.rs").exists());
+    let log: Vec<LoggedAction> = h.get("actions").await;
+    assert!(log.iter().any(|a| a.approvals == [("(button)".to_owned(), "task".to_owned())]), "{log:?}");
 }

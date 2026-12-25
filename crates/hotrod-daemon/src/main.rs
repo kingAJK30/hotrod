@@ -105,6 +105,7 @@ async fn main() -> Result<()> {
             limits: Limits { context_tokens: config.model.context, think: config.model.thinking, ..Limits::default() },
             turn: Arc::new(Semaphore::new(1)),
             sessions: Default::default(),
+            reading: Default::default(),
         },
         Some(server),
         config.model.name,

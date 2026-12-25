@@ -21,7 +21,7 @@ Natural language is the main way to use it, including for approvals and settings
 
 ### Interface
 
-A terminal client only: `hotrod "why is my audio broken"` for one-offs, and plain `hotrod` for a scrolling chat. Approvals appear inline.
+An overlay that opens with a shortcut ([M7](#m7-the-overlay)), and a terminal client: `hotrod "why is my audio broken"` for one-offs, and plain `hotrod` for a scrolling chat. Both show the same chat. Approvals appear inline.
 
 ### Done when
 
@@ -30,7 +30,7 @@ A terminal client only: `hotrod "why is my audio broken"` for one-offs, and plai
 
 ### Not in v1
 
-Quickshell panel, delegation, API tools, voice, keyboard and mouse control, 3D models, a standalone GUI, and window adapters other than sway.
+Quickshell panel, delegation, API tools, voice, keyboard and mouse control, 3D models, and window adapters other than sway.
 
 ## Architecture
 
@@ -52,7 +52,7 @@ Workspace layout: `hotrod-core` (agent loop, policy, memory, with no desktop cod
    |---|---|
    | Read-only | Runs |
    | Reversible change that is not code or config | Runs, logged, can be undone |
-   | Code or config edit | Shows the exact diff and asks, except in a free-edit directory or in what Hotrod made in this conversation |
+   | Code or config edit | Shows the exact diff and asks, except in a free-edit directory or in what Hotrod made for this subject |
    | Closing a program, controlling a service, deleting | Asks, unless the user's own words plainly order it |
    | Cannot be undone, or sends anything out | Asks |
    | Destructive or root | Asks every time; only "once" is offered |
@@ -159,9 +159,24 @@ Launching apps on any Wayland desktop, the adapter interface, the sway adapter f
 
 The full task list at 80% or better, two weeks of daily use, a Home Manager module, a plain binary with a systemd user service, and user documentation. MIT licence.
 
+### M7: The overlay
+
+Decided 2026-12-25: v1 should not depend on the terminal. Hotrod gets a graphical client that opens over everything else with a shortcut, like a launcher.
+
+- **Toolkit:** GTK 4 with libadwaita, in Rust. The minimum is what Debian 13 has (libadwaita 1.7).
+- **Overlay:** layer shell, through `gtk4-layer-shell`. GNOME does not offer it, so there Hotrod opens as a small borderless window.
+- **Behaviour:** the client keeps running hidden, so that it opens at once. Esc hides it and the task goes on, with a notification when it ends or needs an answer. It gets out of the way of password prompts and of apps it opens.
+
+1. **One chat with bookmarks. Built 2026-12-25.** See [ADR 18](adr/0018-one-chat-with-bookmarks.md).
+2. **The overlay:** chat, bookmarks, approvals with buttons, diffs, stopping, and the shortcut. To be tried by the user before going on.
+3. **The rest:** activity with undo, settings, notifications, and help on the first start.
+4. **Installing:** a menu entry, the NixOS and Home Manager modules, and other distributions. Tested on sway, KDE and GNOME.
+
+The two weeks of daily use from M6 start after this.
+
 ## After v1, in order
 
-1. **Quickshell panel.** May need a small bridge command to reach the API.
+1. **Quickshell integration.** At first only opening the overlay, and showing in a bar whether Hotrod is working or waiting. Needs a small bridge command to reach the API.
 2. **Delegation** to Claude or another configured model. By default the outside model only sees approved material and returns advice, a plan or a diff, which Hotrod carries out under its own rules. Running a full outside agent is a separate, clearly labelled approval, because it sends files as it goes and cannot be fully previewed.
 3. **API tools**, the second rung.
 4. **Voice**, local, as a Python add-on.

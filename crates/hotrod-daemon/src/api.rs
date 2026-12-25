@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -12,9 +12,9 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::Stream;
 use hotrod_core::agent::Agent;
-use hotrod_core::api::{Answer, History, NewFact, NewTask, Problem, Recording, Started, Status, UndoRequest, Undone};
-use hotrod_core::store::{LoggedAction, Memory, Rule, Setup};
-use hotrod_core::task::Task;
+use hotrod_core::api::{Answer, History, NewFact, NewSubject, NewTask, NewTitle, Problem, Recording, Started, Status, UndoRequest, Undone};
+use hotrod_core::store::{Belongs, LoggedAction, Memory, Rule, Setup, Subject, Turn};
+use hotrod_core::task::{Said, Task};
 
 use crate::meaning::Meaning;
 use crate::model::Server;
@@ -72,6 +72,11 @@ pub fn router(service: Arc<Service>) -> Router {
         .route("/v1/tasks/{id}/events", get(events))
         .route("/v1/tasks/{id}/reply", post(reply))
         .route("/v1/tasks/{id}/cancel", post(cancel))
+        .route("/v1/chat", get(chat).delete(clear_chat))
+        .route("/v1/chat/search", get(search_chat))
+        .route("/v1/subjects", get(subjects).post(add_subject))
+        .route("/v1/subjects/{id}", put(rename_subject).delete(delete_subject))
+        .route("/v1/subjects/{id}/join", post(join_subject))
         .route("/v1/actions", get(actions).delete(clear))
         .route("/v1/actions/{id}", get(output))
         .route("/v1/undo", post(undo))
@@ -109,8 +114,14 @@ async fn start(State(s): S, Json(new): Json<NewTask>) -> Result<Json<Started>, E
     if new.text.trim().is_empty() {
         return Err(Error(StatusCode::BAD_REQUEST, "the task is empty".into()));
     }
-    let (id, conversation) = s.agent.store.add_task(new.conversation, &new.text)?;
-    let task = Arc::new(Task::new(id, conversation));
+    let belongs = match (new.subject, new.new_subject) {
+        (Some(id), _) if s.agent.store.subject_title(id)?.is_none() => return Err(missing("subject")),
+        (Some(id), _) => Belongs::To(id),
+        (None, true) => Belongs::New,
+        (None, false) => Belongs::Unknown,
+    };
+    let (id, subject) = s.agent.store.add_task(belongs, &new.text)?;
+    let task = Arc::new(Task::new(id, subject, belongs));
     {
         let mut tasks = s.tasks.lock().unwrap();
         tasks.insert(id, task.clone());
@@ -119,7 +130,7 @@ async fn start(State(s): S, Json(new): Json<NewTask>) -> Result<Json<Started>, E
         old.iter().for_each(|id| drop(tasks.remove(id)));
     }
     tokio::spawn(async move { s.agent.run(&task, &new.text).await });
-    Ok(Json(Started { task: id, conversation }))
+    Ok(Json(Started { task: id }))
 }
 
 async fn events(State(s): S, Path(id): Path<i64>) -> Result<Sse<impl Stream<Item = Result<axum::response::sse::Event, Infallible>>>, Error> {
@@ -141,7 +152,7 @@ async fn events(State(s): S, Path(id): Path<i64>) -> Result<Sse<impl Stream<Item
 }
 
 async fn reply(State(s): S, Path(id): Path<i64>, Json(a): Json<Answer>) -> Result<StatusCode, Error> {
-    match s.task(id)?.reply(a.question, a.text) {
+    match s.task(id)?.reply(a.question, Said { text: a.text, choice: a.choice }) {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(Error(StatusCode::CONFLICT, "that question is no longer open".into())),
     }
@@ -149,6 +160,78 @@ async fn reply(State(s): S, Path(id): Path<i64>, Json(a): Json<Answer>) -> Resul
 
 async fn cancel(State(s): S, Path(id): Path<i64>) -> Result<StatusCode, Error> {
     s.task(id)?.cancel.cancel();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(serde::Deserialize)]
+struct Page {
+    before: Option<i64>,
+    limit: Option<usize>,
+}
+
+async fn chat(State(s): S, Query(p): Query<Page>) -> Result<Json<Vec<Turn>>, Error> {
+    Ok(Json(s.agent.store.chat(p.before, p.limit.unwrap_or(50).clamp(1, 200))?))
+}
+
+async fn clear_chat(State(s): S) -> Result<StatusCode, Error> {
+    let subjects: Vec<i64> = s.agent.store.subjects()?.iter().map(|b| b.id).collect();
+    s.agent.files.forget(&s.agent.store.delete_chat(None)?);
+    s.agent.end_sessions(&subjects);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(serde::Deserialize)]
+struct Search {
+    q: String,
+}
+
+async fn search_chat(State(s): S, Query(q): Query<Search>) -> Result<Json<Vec<Turn>>, Error> {
+    let words: Vec<String> = q.q.split_whitespace().map(str::to_owned).collect();
+    Ok(Json(s.agent.store.search_chat(&words, None, 50)?))
+}
+
+async fn subjects(State(s): S) -> Result<Json<Vec<Subject>>, Error> {
+    Ok(Json(s.agent.store.subjects()?))
+}
+
+/// A running task counts on its subject staying as it is.
+fn idle(s: &Service, subject: i64) -> Result<(), Error> {
+    if s.agent.store.subject_title(subject)?.is_none() {
+        return Err(missing("subject"));
+    }
+    if s.agent.store.is_busy(subject)? {
+        return Err(Error(StatusCode::CONFLICT, "a task about this is still running".into()));
+    }
+    Ok(())
+}
+
+async fn add_subject(State(s): S, Json(new): Json<NewSubject>) -> Result<Json<i64>, Error> {
+    let old = s.agent.store.subject_of(new.task)?.ok_or_else(|| missing("message"))?;
+    idle(&s, old)?;
+    let id = s.agent.store.split_subject(new.task, new.title.as_deref())?;
+    s.agent.end_sessions(&[old]);
+    Ok(Json(id.ok_or_else(|| Error(StatusCode::CONFLICT, "there is a bookmark at that message already".into()))?))
+}
+
+async fn rename_subject(State(s): S, Path(id): Path<i64>, Json(new): Json<NewTitle>) -> Result<StatusCode, Error> {
+    if new.title.trim().is_empty() {
+        return Err(Error(StatusCode::BAD_REQUEST, "the name is empty".into()));
+    }
+    if s.agent.store.rename_subject(id, &new.title)? { Ok(StatusCode::NO_CONTENT) } else { Err(missing("subject")) }
+}
+
+async fn join_subject(State(s): S, Path(id): Path<i64>) -> Result<StatusCode, Error> {
+    idle(&s, id)?;
+    let into = s.agent.store.join_subject(id)?.ok_or_else(|| Error(StatusCode::CONFLICT, "this is where the chat starts, so there is nothing to join it with".into()))?;
+    // Neither's permissions were given for both.
+    s.agent.end_sessions(&[id, into]);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_subject(State(s): S, Path(id): Path<i64>) -> Result<StatusCode, Error> {
+    idle(&s, id)?;
+    s.agent.files.forget(&s.agent.store.delete_chat(Some(id))?);
+    s.agent.end_sessions(&[id]);
     Ok(StatusCode::NO_CONTENT)
 }
 

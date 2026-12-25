@@ -6,21 +6,32 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use hotrod_core::action::{Risk, Scope};
-use hotrod_core::api::{Answer, History, NewFact, NewTask, Problem, Recording, Started, Status, UndoRequest, Undone, socket_path};
+use hotrod_core::api::{Answer, History, NewFact, NewSubject, NewTask, NewTitle, Recording, Started, Status, UndoRequest, Undone};
 use hotrod_core::guard::printable;
-use hotrod_core::store::{LoggedAction, Memory, Rule, Setup};
+use hotrod_core::store::{LoggedAction, Memory, Rule, Setup, Subject, Turn};
 use hotrod_core::task::{Event, Question, Stop};
-use render::{Look, Markdown, diff, is_diff, short};
-use reqwest::Method;
+use hotrod_client::diff::is_diff;
+use hotrod_client::{Client, Method, encoded, short, understood, when};
+use render::{Look, Markdown, diff};
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 const HELP: &str = "Hotrod does things on your computer, asking first when an action is risky.
 
   hotrod \"why is my build failing?\"   one request
-  hotrod                              a conversation
+  hotrod                              keep talking
+
+It is all one chat. Hotrod sets a bookmark when you turn to something else.
+
+  hotrod bookmarks             what you talked about
+  hotrod bookmarks <number>    read that part again
+  hotrod bookmarks continue <number>     go on with it
+  hotrod bookmarks rename <number> <name>
+  hotrod bookmarks add [name]            your latest message started something new
+  hotrod bookmarks remove <number>       remove the bookmark, but not what was said
+  hotrod bookmarks delete <number>       delete what was said too
+  hotrod chat search <words>
+  hotrod chat clear            delete the whole chat, and the log with it
 
   hotrod log [number]    what was done, or one action in full
   hotrod log clear       clear the log, which also ends the chance to undo
@@ -38,39 +49,14 @@ const HELP: &str = "Hotrod does things on your computer, asking first when an ac
 
 When Hotrod asks, answer in your own words. Ctrl-C stops the current task.";
 
-struct Client {
-    http: reqwest::Client,
-}
-
-impl Client {
-    fn new() -> Result<Self> {
-        Ok(Self { http: reqwest::Client::builder().unix_socket(socket_path()?).build()? })
-    }
-
-    async fn send(&self, method: Method, path: &str, body: Option<&impl Serialize>) -> Result<reqwest::Response> {
-        let mut r = self.http.request(method, format!("http://hotrod/v1/{path}"));
-        if let Some(b) = body {
-            r = r.json(b);
-        }
-        let r = r.send().await.context("Hotrod is not running. Start it with `systemctl --user start hotrod`, or run `hotrod-daemon`. If it keeps stopping, `journalctl --user -u hotrod` says why")?;
-        if r.status().is_success() {
-            return Ok(r);
-        }
-        let status = r.status();
-        let text = r.text().await.unwrap_or_default();
-        bail!("{}", serde_json::from_str::<Problem>(&text).map_or(format!("{status} {text}"), |p| p.error))
-    }
-
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        Ok(self.send(Method::GET, path, None::<&()>).await?.json().await?)
-    }
-}
-
 fn color(code: &str, text: &str) -> String {
     Look::now().paint(code, text)
 }
 fn dim(text: &str) -> String {
     color("2", text)
+}
+fn bookmark(title: &str) -> String {
+    color("1;36", &format!("── {} ──", printable(title)))
 }
 
 #[tokio::main]
@@ -92,18 +78,63 @@ async fn run() -> Result<bool> {
     match args[..] {
         ["-h" | "--help" | "help"] => println!("{HELP}"),
         ["-V" | "--version"] => println!("hotrod {}", env!("CARGO_PKG_VERSION")),
-        [] => return chat(&client).await,
+        [] => return chat(&client, None).await,
         ["status"] => return status(&client).await,
         ["undo"] => undo(&client, None).await?,
         ["undo", n] if number(n).is_some() => undo(&client, number(n)).await?,
         ["log"] => log(&client).await?,
         ["log", "clear"] => {
             client.send(Method::DELETE, "actions", None::<&()>).await?;
-            println!("Log cleared.");
+            println!("Log cleared. The chat stays; `hotrod chat clear` deletes it.");
         }
         ["log", n] if number(n).is_some() => {
             let text = printable(&client.send(Method::GET, &format!("actions/{n}"), None::<&()>).await?.text().await?);
             if is_diff(&text) { diff(text.trim_end(), Look::now(), None).iter().for_each(|l| println!("{l}")) } else { println!("{text}") }
+        }
+        ["bookmarks"] => {
+            let all: Vec<Subject> = client.get("subjects").await?;
+            if all.is_empty() {
+                println!("No bookmarks yet.");
+            }
+            for b in all {
+                println!("{:>4}  {}  {}", b.id, printable(&b.title), dim(&when(b.used)));
+            }
+        }
+        ["bookmarks", n] if number(n).is_some() => {
+            let turns = whole_subject(&client, number(n).expect("just checked")).await?;
+            turns.iter().for_each(show_turn);
+        }
+        ["bookmarks", "continue", n] if number(n).is_some() => return chat(&client, number(n)).await,
+        ["bookmarks", "rename", n, ref words @ ..] if number(n).is_some() && !words.is_empty() => {
+            client.send(Method::PUT, &format!("subjects/{n}"), Some(&NewTitle { title: words.join(" ") })).await?;
+            println!("Bookmark renamed.");
+        }
+        ["bookmarks", "add", ref words @ ..] => {
+            let latest: Vec<Turn> = client.get("chat?limit=1").await?;
+            let task = latest.first().context("there is nothing in the chat yet")?.task;
+            let title = Some(words.join(" ")).filter(|t| !t.is_empty());
+            client.send(Method::POST, "subjects", Some(&NewSubject { task, title })).await?;
+            println!("Bookmark added.");
+        }
+        ["bookmarks", "remove", n] if number(n).is_some() => {
+            client.send(Method::POST, &format!("subjects/{n}/join"), None::<&()>).await?;
+            println!("Bookmark removed. What was said now belongs to the subject before it.");
+        }
+        ["bookmarks", "delete", n] if number(n).is_some() => {
+            client.send(Method::DELETE, &format!("subjects/{n}"), None::<&()>).await?;
+            println!("Deleted, with everything said and logged there.");
+        }
+        ["chat", "search", ref words @ ..] if !words.is_empty() => {
+            let found: Vec<Turn> = client.get(&format!("chat/search?q={}", encoded(&words.join(" ")))).await?;
+            if found.is_empty() {
+                println!("Nothing found.");
+            }
+            // The best comes last, where the eye is.
+            found.iter().take(10).rev().for_each(show_turn);
+        }
+        ["chat", "clear"] => {
+            client.send(Method::DELETE, "chat", None::<&()>).await?;
+            println!("Chat cleared.");
         }
         ["memory"] => {
             let known: Vec<Memory> = client.get("memory").await?;
@@ -175,8 +206,7 @@ async fn run() -> Result<bool> {
         [flag, ..] if flag.starts_with('-') => bail!("unknown option {flag}\n\n{HELP}"),
         // Anything else is a request in plain language.
         _ => {
-            let (stop, _) = task(&client, &args.join(" "), None).await?;
-            return Ok(stop == Stop::Done);
+            return Ok(task(&client, &args.join(" "), None).await? == Stop::Done);
         }
     }
     Ok(true)
@@ -184,6 +214,30 @@ async fn run() -> Result<bool> {
 
 fn number(s: &str) -> Option<i64> {
     s.parse().ok()
+}
+
+/// Everything said about one thing, oldest first.
+async fn whole_subject(client: &Client, id: i64) -> Result<Vec<Turn>> {
+    let subjects: Vec<Subject> = client.get("subjects").await?;
+    let s = subjects.into_iter().find(|s| s.id == id).context("there is no such bookmark")?;
+    let (mut all, mut before) = (Vec::new(), s.last + 1);
+    while before > s.first {
+        let page: Vec<Turn> = client.get(&format!("chat?limit=200&before={before}")).await?;
+        let Some(first) = page.first() else { break };
+        before = first.task;
+        all.splice(..0, page.into_iter().filter(|t| t.subject == id));
+    }
+    Ok(all)
+}
+
+fn show_turn(t: &Turn) {
+    println!("{}", color("1", &format!("> {}", printable(&t.prompt))));
+    println!("{}", dim(&when(t.created)));
+    let mut m = Markdown::default();
+    let mut lines = m.push(&printable(t.answer.as_deref().unwrap_or_default()), Look::now());
+    lines.extend(m.end(Look::now()));
+    lines.iter().for_each(|l| println!("{l}"));
+    println!();
 }
 
 async fn status(client: &Client) -> Result<bool> {
@@ -223,13 +277,25 @@ async fn log(client: &Client) -> Result<()> {
     Ok(())
 }
 
-async fn chat(client: &Client) -> Result<bool> {
+/// Talk until the user leaves, at first about an old subject if one is given.
+async fn chat(client: &Client, mut subject: Option<i64>) -> Result<bool> {
     let s: Status = client.get("status").await?;
     for p in [s.model_problem, s.sandbox_problem].into_iter().flatten() {
         println!("{}", color("33", &printable(&p)));
     }
     println!("{}", dim("Ask for anything. `undo` reverses the latest change; Ctrl-D leaves."));
-    let mut conversation = None;
+    let subjects: Vec<Subject> = client.get("subjects").await?;
+    match subject {
+        Some(id) => {
+            let s = subjects.iter().find(|s| s.id == id).context("there is no such bookmark")?;
+            println!("{}", bookmark(&s.title));
+        }
+        None => {
+            if let Some(s) = subjects.first() {
+                println!("{}", dim(&format!("Last time: {}, {}.", printable(&s.title), when(s.used))));
+            }
+        }
+    }
     loop {
         let Some(text) = read_line("> ").await? else { return Ok(true) };
         match text.trim() {
@@ -240,10 +306,11 @@ async fn chat(client: &Client) -> Result<bool> {
                     println!("{}", printable(&format!("{e:#}")));
                 }
             }
-            text => match task(client, text, conversation).await {
-                Ok((_, c)) => conversation = Some(c),
-                Err(e) => println!("{}", color("31", &printable(&format!("{e:#}")))),
-            },
+            text => {
+                if let Err(e) = task(client, text, subject.take()).await {
+                    println!("{}", color("31", &printable(&format!("{e:#}"))));
+                }
+            }
         }
     }
 }
@@ -270,63 +337,57 @@ async fn read_line(prompt: &'static str) -> Result<Option<String>> {
 }
 
 /// Run one task to its end, showing events and answering questions.
-async fn task(client: &Client, text: &str, conversation: Option<i64>) -> Result<(Stop, i64)> {
-    let new = NewTask { text: text.into(), conversation };
+async fn task(client: &Client, text: &str, subject: Option<i64>) -> Result<Stop> {
+    let new = NewTask { text: text.into(), subject, new_subject: false };
     let started: Started = client.send(Method::POST, "tasks", Some(&new)).await?.json().await?;
     let id = started.task;
-    let mut stream = client.send(Method::GET, &format!("tasks/{id}/events"), None::<&()>).await?.bytes_stream();
-    let (mut buffer, mut screen) = (Vec::new(), Screen::default());
+    let mut stream = client.events(id).await?;
+    let mut screen = Screen::default();
     let mut stopping = false;
     let mut prompt: Option<PasswordPrompt> = None;
     loop {
-        let chunk = tokio::select! {
-            c = stream.next() => c,
+        let event = tokio::select! {
+            e = stream.next() => e.context("the task ended without a word")??,
             _ = tokio::signal::ctrl_c() => {
                 if stopping {
                     bail!("stopped waiting; the task may still be ending");
                 }
                 stopping = true;
-                client.send(Method::POST, &format!("tasks/{id}/cancel"), None::<&()>).await?;
+                client.tell(Method::POST, &format!("tasks/{id}/cancel"), None::<&()>).await?;
                 continue;
             }
         };
-        buffer.extend_from_slice(&chunk.context("Hotrod stopped in the middle of the task")??);
-        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = buffer.drain(..=end).collect();
-            let line = String::from_utf8_lossy(&line);
-            let Some(data) = line.trim().strip_prefix("data:") else { continue };
-            match serde_json::from_str(data.trim())? {
-                Event::Question(q) => {
-                    screen.question(&q);
-                    let reply = if std::io::stdin().is_terminal() { read_line("Your answer: ").await? } else { None };
-                    match reply {
-                        Some(text) => {
-                            let answer = Answer { question: q.question, text };
-                            if let Err(e) = client.send(Method::POST, &format!("tasks/{id}/reply"), Some(&answer)).await {
-                                screen.line(&color("33", &printable(&format!("{e:#}"))));
-                            }
-                        }
-                        // Leaving without an answer is never a yes.
-                        None => {
-                            client.send(Method::POST, &format!("tasks/{id}/cancel"), None::<&()>).await?;
+        match event {
+            Event::Question(q) => {
+                screen.question(&q);
+                let reply = if std::io::stdin().is_terminal() { read_line("Your answer: ").await? } else { None };
+                match reply {
+                    Some(text) => {
+                        let answer = Answer { question: q.question, text, choice: None };
+                        if let Err(e) = client.send(Method::POST, &format!("tasks/{id}/reply"), Some(&answer)).await {
+                            screen.line(&color("33", &printable(&format!("{e:#}"))));
                         }
                     }
+                    // Leaving without an answer is never a yes.
+                    None => {
+                        client.send(Method::POST, &format!("tasks/{id}/cancel"), None::<&()>).await?;
+                    }
                 }
-                Event::Password { process } => {
-                    screen.line(&dim("The system will now ask for your password. Hotrod never sees it."));
-                    prompt = PasswordPrompt::start(process);
-                }
-                Event::Finished { stop, answer } => {
+            }
+            Event::Password { process } => {
+                screen.line(&dim("The system will now ask for your password. Hotrod never sees it."));
+                prompt = PasswordPrompt::start(process);
+            }
+            Event::Finished { stop, answer } => {
+                drop(prompt.take());
+                screen.finish(stop, &answer);
+                return Ok(stop);
+            }
+            e => {
+                if matches!(e, Event::ActionFinished { .. }) {
                     drop(prompt.take());
-                    screen.finish(stop, &answer);
-                    return Ok((stop, started.conversation));
                 }
-                e => {
-                    if matches!(e, Event::ActionFinished { .. }) {
-                        drop(prompt.take());
-                    }
-                    screen.event(e);
-                }
+                screen.event(e);
             }
         }
     }
@@ -387,6 +448,8 @@ impl Screen {
     fn event(&mut self, e: Event) {
         match e {
             Event::Queued => self.wait("waiting for another task..."),
+            Event::Subject { title, new: true, .. } => self.line(&bookmark(&title)),
+            Event::Subject { .. } => {}
             Event::Thinking => self.wait("working..."),
             Event::Text { text } => {
                 self.current.push_str(&text);
@@ -424,15 +487,9 @@ impl Screen {
             }
             Event::Notice { text } => self.line(&color("33", &printable(&text))),
             Event::Answered { verdict, .. } => {
-                let text = match verdict.as_str() {
-                    "once" => "Understood: yes, this once.",
-                    "task" => "Understood: yes, for this conversation.",
-                    "always" => "Understood: yes, always.",
-                    "no" => "Understood: no.",
-                    "revise" => "Understood: do it differently.",
-                    _ => return,
-                };
-                self.line(&dim(text));
+                if let Some(text) = understood(&verdict) {
+                    self.line(&dim(&format!("Understood: {text}.")));
+                }
             }
             Event::Question(_) | Event::Password { .. } | Event::Finished { .. } => {}
         }
@@ -455,7 +512,7 @@ impl Screen {
         println!("Go ahead?");
         if !q.covers.is_empty() {
             let always = if q.widest == Scope::Always { ", or \"always\"" } else { "" };
-            println!("{}", dim(&format!("Say \"yes for this conversation\"{always} to stop being asked about: {}", printable(&q.covers))));
+            println!("{}", dim(&format!("Say \"yes for this subject\"{always} to stop being asked about: {}", printable(&q.covers))));
         }
     }
 

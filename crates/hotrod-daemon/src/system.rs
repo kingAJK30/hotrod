@@ -142,7 +142,7 @@ impl System for Desktop {
                 Ok(if windows.is_empty() { "No windows are open.".into() } else { windows.iter().map(line).collect() })
             }
             // Hotrod's own records, which are not part of the computer.
-            Probe::Activity { .. } => bail!("the activity history is kept elsewhere"),
+            Probe::Activity { .. } | Probe::Chat { .. } => bail!("the store keeps this"),
             Probe::Manual { page, about } => self.read_manual(page, about).await,
             Probe::Files { words, about, folder, days } => self.index.find(words, about, folder.as_deref(), *days).await,
             Probe::Path { path } => {

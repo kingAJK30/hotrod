@@ -1,4 +1,4 @@
-//! The action log, standing rules and conversations, in one SQLite database.
+//! The chat, action log and standing rules, in one SQLite database.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::action::Risk;
 use crate::files::Undo;
 use crate::guard::redact;
+use crate::subject::{Current, title, title_from};
 use crate::system::Place;
 
 const SCHEMA: &str = "
@@ -35,6 +36,15 @@ CREATE TABLE setups (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL
 CREATE TABLE activity (hour INTEGER NOT NULL, app TEXT NOT NULL, project TEXT NOT NULL, seconds INTEGER NOT NULL, PRIMARY KEY (hour, app, project)) WITHOUT ROWID;
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 PRAGMA user_version = 3;
+";
+
+/// Conversations became subjects of one chat. `tasks.conversation` holds the subject.
+const SUBJECTS: &str = "
+CREATE TABLE subjects (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch()));
+INSERT INTO subjects (id, title, created)
+    SELECT conversation, prompt, created FROM tasks WHERE id IN (SELECT min(id) FROM tasks GROUP BY conversation);
+CREATE INDEX tasks_by_subject ON tasks (conversation, id);
+PRAGMA user_version = 4;
 ";
 
 /// How long the activity history is kept.
@@ -63,6 +73,41 @@ pub struct Rule {
     pub id: i64,
     pub summary: String,
     pub created: i64,
+}
+
+/// A part of the chat about one thing, which clients show as a bookmark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subject {
+    pub id: i64,
+    pub title: String,
+    /// The first and the latest task about it. Others may lie between them.
+    pub first: i64,
+    pub last: i64,
+    /// When it last came up.
+    pub used: i64,
+}
+
+/// One message of the user and what came of it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Turn {
+    pub task: i64,
+    pub subject: i64,
+    pub created: i64,
+    pub prompt: String,
+    pub answer: Option<String>,
+    /// How it ended. `None` while it is running.
+    pub stop: Option<String>,
+    /// Left empty in search results.
+    pub actions: Vec<LoggedAction>,
+}
+
+/// Where a new message belongs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Belongs {
+    /// To the current subject or a new one, whatever it turns out to be about.
+    Unknown,
+    New,
+    To(i64),
 }
 
 /// Something Hotrod remembers about the user, their projects or past fixes.
@@ -105,12 +150,20 @@ impl Store {
 
     fn start(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
-        match db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
-            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} {MEMORY} {DESKTOP} COMMIT;"))?,
-            1 => db.execute_batch(&format!("BEGIN; {MEMORY} {DESKTOP} COMMIT;"))?,
-            2 => db.execute_batch(&format!("BEGIN; {DESKTOP} COMMIT;"))?,
-            3 => {}
+        let version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
+        match version {
+            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} {MEMORY} {DESKTOP} {SUBJECTS} COMMIT;"))?,
+            1 => db.execute_batch(&format!("BEGIN; {MEMORY} {DESKTOP} {SUBJECTS} COMMIT;"))?,
+            2 => db.execute_batch(&format!("BEGIN; {DESKTOP} {SUBJECTS} COMMIT;"))?,
+            3 => db.execute_batch(&format!("BEGIN; {SUBJECTS} COMMIT;"))?,
+            4 => {}
             v => bail!("the database is from a newer Hotrod (version {v})"),
+        }
+        if version < 4 {
+            let named = db.prepare("SELECT id, title FROM subjects")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(i64, String)>, _>>()?;
+            for (id, prompt) in named {
+                db.execute("UPDATE subjects SET title = ?1 WHERE id = ?2", params![title_from(&prompt), id])?;
+            }
         }
         // Anything still open belonged to a service that stopped.
         db.execute_batch(
@@ -124,14 +177,144 @@ impl Store {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Start a task, in a new conversation unless one is given.
-    pub fn add_task(&self, conversation: Option<i64>, prompt: &str) -> Result<(i64, i64)> {
-        let db = self.db();
-        db.execute("INSERT INTO tasks (conversation, prompt) VALUES (?1, ?2)", params![conversation.unwrap_or(0), redact(prompt)])?;
+    /// Start a task. Until it is known what it is about, it counts to the current subject. Returns it and its subject.
+    pub fn add_task(&self, belongs: Belongs, prompt: &str) -> Result<(i64, i64)> {
+        let mut db = self.db();
+        let db = db.transaction()?;
+        let old = match belongs {
+            Belongs::Unknown => db.query_row("SELECT conversation FROM tasks ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).optional()?,
+            Belongs::New => None,
+            Belongs::To(id) => Some(id),
+        };
+        let subject = match old {
+            Some(id) => id,
+            None => new_subject(&db, &title_from(prompt))?,
+        };
+        db.execute("INSERT INTO tasks (conversation, prompt) VALUES (?1, ?2)", params![subject, redact(prompt)])?;
         let id = db.last_insert_rowid();
-        let conversation = conversation.unwrap_or(id);
-        db.execute("UPDATE tasks SET conversation = ?1 WHERE id = ?2", [conversation, id])?;
-        Ok((id, conversation))
+        db.commit()?;
+        Ok((id, subject))
+    }
+
+    /// Put a task into a subject of its own.
+    pub fn start_subject(&self, task: i64, title: &str) -> Result<i64> {
+        let mut db = self.db();
+        let db = db.transaction()?;
+        let id = new_subject(&db, title)?;
+        db.execute("UPDATE tasks SET conversation = ?1 WHERE id = ?2", [id, task])?;
+        db.commit()?;
+        Ok(id)
+    }
+
+    pub fn put_in_subject(&self, task: i64, subject: i64) -> Result<()> {
+        self.db().execute("UPDATE tasks SET conversation = ?1 WHERE id = ?2", [subject, task])?;
+        Ok(())
+    }
+
+    pub fn subject_title(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.db().query_row("SELECT title FROM subjects WHERE id = ?1", [id], |r| r.get(0)).optional()?)
+    }
+
+    /// The subject the chat was at before a task, and what was said about it last.
+    pub fn current(&self, before: i64) -> Result<Option<(i64, Current)>> {
+        let db = self.db();
+        let last = db.query_row(
+            "SELECT s.id, s.title, unixepoch() - t.created FROM tasks t JOIN subjects s ON s.id = t.conversation WHERE t.id < ?1 ORDER BY t.id DESC LIMIT 1",
+            [before],
+            |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, i64>(2)?)),
+        ).optional()?;
+        let Some((id, title, ago)) = last else { return Ok(None) };
+        let mut q = db.prepare("SELECT prompt, coalesce(answer, '') FROM tasks WHERE conversation = ?1 AND id < ?2 ORDER BY id DESC LIMIT 3")?;
+        let mut turns = q.query_map([id, before], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+        turns.reverse();
+        Ok(Some((id, Current { title, turns, ago: std::time::Duration::from_secs(ago.max(0) as u64) })))
+    }
+
+    /// The one that came up last comes first.
+    pub fn subjects(&self) -> Result<Vec<Subject>> {
+        let db = self.db();
+        let mut q = db.prepare("SELECT s.id, s.title, min(t.id), max(t.id), max(t.created) FROM subjects s JOIN tasks t ON t.conversation = s.id GROUP BY s.id ORDER BY max(t.id) DESC")?;
+        Ok(q.query_map([], |r| Ok(Subject { id: r.get(0)?, title: r.get(1)?, first: r.get(2)?, last: r.get(3)?, used: r.get(4)? }))?.collect::<Result<_, _>>()?)
+    }
+
+    pub fn rename_subject(&self, id: i64, name: &str) -> Result<bool> {
+        let name = title(name).context("the name is empty")?;
+        Ok(self.db().execute("UPDATE subjects SET title = ?1 WHERE id = ?2", params![name, id])? > 0)
+    }
+
+    /// Whether a task in this subject has not ended.
+    pub fn is_busy(&self, subject: i64) -> Result<bool> {
+        Ok(self.db().query_row("SELECT EXISTS (SELECT 1 FROM tasks WHERE conversation = ?1 AND stop IS NULL)", [subject], |r| r.get(0))?)
+    }
+
+    /// Which subject a task is in.
+    pub fn subject_of(&self, task: i64) -> Result<Option<i64>> {
+        Ok(self.db().query_row("SELECT conversation FROM tasks WHERE id = ?1", [task], |r| r.get(0)).optional()?)
+    }
+
+    /// Start a new subject at a task, taking along the rest of its old one. `None` if a subject starts there already.
+    pub fn split_subject(&self, task: i64, name: Option<&str>) -> Result<Option<i64>> {
+        let mut db = self.db();
+        let db = db.transaction()?;
+        let (old, prompt): (i64, String) = db.query_row("SELECT conversation, prompt FROM tasks WHERE id = ?1", [task], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if !db.query_row("SELECT EXISTS (SELECT 1 FROM tasks WHERE conversation = ?1 AND id < ?2)", [old, task], |r| r.get::<_, bool>(0))? {
+            return Ok(None);
+        }
+        let id = new_subject(&db, &name.and_then(title).unwrap_or_else(|| title_from(&prompt)))?;
+        db.execute("UPDATE tasks SET conversation = ?1 WHERE conversation = ?2 AND id >= ?3", [id, old, task])?;
+        db.commit()?;
+        Ok(Some(id))
+    }
+
+    /// Join a subject with the one before it, and return that one. `None` if there is none before it.
+    pub fn join_subject(&self, id: i64) -> Result<Option<i64>> {
+        let mut db = self.db();
+        let db = db.transaction()?;
+        let before = db.query_row(
+            "SELECT conversation FROM tasks WHERE id < (SELECT min(id) FROM tasks WHERE conversation = ?1) ORDER BY id DESC LIMIT 1", [id], |r| r.get(0),
+        ).optional()?;
+        if let Some(before) = before {
+            db.execute("UPDATE tasks SET conversation = ?1 WHERE conversation = ?2", [before, id])?;
+            tidy(&db)?;
+        }
+        db.commit()?;
+        Ok(before)
+    }
+
+    /// The chat before a task, or its latest part. Oldest first.
+    pub fn chat(&self, before: Option<i64>, limit: usize) -> Result<Vec<Turn>> {
+        let db = self.db();
+        let mut q = db.prepare(&format!("{TURN} WHERE id < ?1 ORDER BY id DESC LIMIT ?2"))?;
+        let mut turns = q.query_map(params![before.unwrap_or(i64::MAX), limit as i64], turn)?.collect::<Result<Vec<_>, _>>()?;
+        turns.reverse();
+        for t in &mut turns {
+            t.actions = logged(&db, "WHERE task = ?1 ORDER BY id DESC LIMIT 200", t.task)?;
+        }
+        Ok(turns)
+    }
+
+    /// Messages and answers with any of these words, before a task if one is given. The best fit comes first, then the latest.
+    pub fn search_chat(&self, words: &[String], before: Option<i64>, limit: usize) -> Result<Vec<Turn>> {
+        let words: Vec<String> = words.iter().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
+        let db = self.db();
+        let mut q = db.prepare(&format!("{TURN} WHERE id < ?1 ORDER BY id DESC"))?;
+        let mut rows = q.query([before.unwrap_or(i64::MAX)])?;
+        let mut found: Vec<(usize, Turn)> = Vec::new();
+        while let Some(r) = rows.next()? {
+            let t = turn(r)?;
+            let text = format!("{}\n{}", t.prompt, t.answer.as_deref().unwrap_or_default()).to_lowercase();
+            let hits = words.iter().filter(|w| text.contains(w.as_str())).count();
+            if hits > 0 {
+                found.push((hits, t));
+                // The newest come first and sorting keeps their order, so only the best need to be kept.
+                if found.len() >= limit * 4 {
+                    found.sort_by_key(|(h, _)| std::cmp::Reverse(*h));
+                    found.truncate(limit);
+                }
+            }
+        }
+        found.sort_by_key(|(h, _)| std::cmp::Reverse(*h));
+        Ok(found.into_iter().take(limit).map(|(_, t)| t).collect())
     }
 
     pub fn finish_task(&self, id: i64, answer: &str, stop: &str) -> Result<()> {
@@ -141,11 +324,11 @@ impl Store {
         Ok(())
     }
 
-    /// Earlier prompts and answers in a conversation, oldest first.
-    pub fn history(&self, conversation: i64, before: i64, limit: usize) -> Result<Vec<(String, String)>> {
+    /// Earlier prompts and answers in a subject, oldest first.
+    pub fn history(&self, subject: i64, before: i64, limit: usize) -> Result<Vec<(String, String)>> {
         let db = self.db();
         let mut q = db.prepare("SELECT prompt, answer FROM tasks WHERE conversation = ?1 AND id < ?2 AND answer <> '' ORDER BY id DESC LIMIT ?3")?;
-        let mut rows = q.query_map(params![conversation, before, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let mut rows = q.query_map(params![subject, before, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
         rows.reverse();
         Ok(rows)
     }
@@ -198,29 +381,7 @@ impl Store {
     }
 
     pub fn actions(&self, limit: usize) -> Result<Vec<LoggedAction>> {
-        let db = self.db();
-        let mut q = db.prepare(
-            "SELECT id, task, created, summary, risk, status, result, undo IS NOT NULL AND status = 'done', undone IS NOT NULL FROM actions ORDER BY id DESC LIMIT ?1",
-        )?;
-        let mut replies = db.prepare("SELECT reply, verdict FROM approvals WHERE action = ?1 ORDER BY id")?;
-        let mut out = Vec::new();
-        let mut rows = q.query([limit as i64])?;
-        while let Some(r) = rows.next()? {
-            let (id, undone): (i64, bool) = (r.get(0)?, r.get(8)?);
-            out.push(LoggedAction {
-                id,
-                task: r.get(1)?,
-                created: r.get(2)?,
-                summary: r.get(3)?,
-                risk: serde_json::from_str(&r.get::<_, String>(4)?)?,
-                status: if undone { "undone".into() } else { r.get(5)? },
-                result: r.get(6)?,
-                approvals: replies.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?,
-                can_undo: r.get::<_, bool>(7)? && !undone,
-            });
-        }
-        out.reverse();
-        Ok(out)
+        logged(&self.db(), "ORDER BY id DESC LIMIT ?1", limit as i64)
     }
 
     pub fn output(&self, action: i64) -> Result<Option<String>> {
@@ -324,11 +485,21 @@ impl Store {
         Ok(q.query_map([project.to_string_lossy()], |r| r.get(0))?.collect::<Result<_, _>>()?)
     }
 
-    /// Clear the log of finished tasks. Returns the actions whose backups are no longer needed.
+    /// Clear the log of finished tasks, but not the chat. Returns the actions whose backups are no longer needed.
     pub fn clear_log(&self) -> Result<Vec<i64>> {
         let db = self.db();
         let gone = ids(&db, "SELECT a.id FROM actions a JOIN tasks t ON t.id = a.task WHERE a.undo IS NOT NULL AND t.stop IS NOT NULL", [])?;
-        db.execute("DELETE FROM tasks WHERE stop IS NOT NULL", [])?;
+        db.execute("DELETE FROM actions WHERE task IN (SELECT id FROM tasks WHERE stop IS NOT NULL)", [])?;
+        Ok(gone)
+    }
+
+    /// Delete a subject with everything said and done in it, or the whole chat. Tasks that are still running stay.
+    /// Returns the actions whose backups are no longer needed.
+    pub fn delete_chat(&self, subject: Option<i64>) -> Result<Vec<i64>> {
+        let db = self.db();
+        let gone = ids(&db, "SELECT a.id FROM actions a JOIN tasks t ON t.id = a.task WHERE a.undo IS NOT NULL AND t.stop IS NOT NULL AND (?1 IS NULL OR t.conversation = ?1)", [subject])?;
+        db.execute("DELETE FROM tasks WHERE stop IS NOT NULL AND (?1 IS NULL OR conversation = ?1)", [subject])?;
+        tidy(&db)?;
         Ok(gone)
     }
 
@@ -343,6 +514,49 @@ impl Store {
     }
 }
 
+/// Remove subjects nothing is left of.
+fn tidy(db: &Connection) -> Result<()> {
+    db.execute("DELETE FROM subjects WHERE id NOT IN (SELECT conversation FROM tasks)", [])?;
+    Ok(())
+}
+
+const TURN: &str = "SELECT id, conversation, created, prompt, answer, stop FROM tasks";
+
+fn turn(r: &rusqlite::Row<'_>) -> rusqlite::Result<Turn> {
+    Ok(Turn { task: r.get(0)?, subject: r.get(1)?, created: r.get(2)?, prompt: r.get(3)?, answer: r.get(4)?, stop: r.get(5)?, actions: Vec::new() })
+}
+
+fn new_subject(db: &Connection, title: &str) -> Result<i64> {
+    db.execute("INSERT INTO subjects (title) VALUES (?1)", [title])?;
+    Ok(db.last_insert_rowid())
+}
+
+/// Actions in the order they happened, chosen by the end of a query with one number in it that puts the latest first.
+fn logged(db: &Connection, which: &str, n: i64) -> Result<Vec<LoggedAction>> {
+    let mut q = db.prepare(
+        &format!("SELECT id, task, created, summary, risk, status, result, undo IS NOT NULL AND status = 'done', undone IS NOT NULL FROM actions {which}"),
+    )?;
+    let mut replies = db.prepare("SELECT reply, verdict FROM approvals WHERE action = ?1 ORDER BY id")?;
+    let mut out = Vec::new();
+    let mut rows = q.query([n])?;
+    while let Some(r) = rows.next()? {
+        let (id, undone): (i64, bool) = (r.get(0)?, r.get(8)?);
+        out.push(LoggedAction {
+            id,
+            task: r.get(1)?,
+            created: r.get(2)?,
+            summary: r.get(3)?,
+            risk: serde_json::from_str(&r.get::<_, String>(4)?)?,
+            status: if undone { "undone".into() } else { r.get(5)? },
+            result: r.get(6)?,
+            approvals: replies.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?,
+            can_undo: r.get::<_, bool>(7)? && !undone,
+        });
+    }
+    out.reverse();
+    Ok(out)
+}
+
 fn ids(db: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<Vec<i64>> {
     Ok(db.prepare(sql)?.query_map(p, |r| r.get(0))?.collect::<Result<_, _>>()?)
 }
@@ -354,7 +568,7 @@ mod tests {
     #[test]
     fn logs_without_secrets_and_clears() {
         let s = Store::in_memory().unwrap();
-        let (task, conversation) = s.add_task(None, "deploy with token=hunter2hunter2").unwrap();
+        let (task, conversation) = s.add_task(Belongs::New, "deploy with token=hunter2hunter2").unwrap();
         let a = s.add_action(task, "Run `x`", "x --password hunter2", Risk::SendsOut, "waiting").unwrap();
         s.add_approval(a, "yes", "once").unwrap();
         s.finish_action(a, "done", "exit 0", "Authorization: Bearer hunter2hunter2").unwrap();
@@ -364,6 +578,7 @@ mod tests {
         assert_eq!(s.actions(10).unwrap()[0].approvals, [("yes".to_owned(), "once".to_owned())]);
         s.clear_log().unwrap();
         assert!(s.actions(10).unwrap().is_empty());
+        assert_eq!(s.chat(None, 10).unwrap().len(), 1, "the chat is not the log");
     }
 
     #[test]
@@ -375,6 +590,55 @@ mod tests {
         assert_eq!(s.remember("Notes live in ~/Notes", "again").unwrap(), id);
         assert_eq!(s.memories().unwrap().len(), 1);
         assert!(s.forget(id).unwrap() && s.memories().unwrap().is_empty());
+    }
+
+    #[test]
+    fn old_conversations_become_subjects() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!("{SCHEMA} {MEMORY} {DESKTOP}")).unwrap();
+        db.execute_batch("INSERT INTO tasks (conversation, prompt, answer, stop) VALUES (1, 'quiet
+speakers', 'a', 'done'), (2, 'bees', 'b', 'done'), (1, 'louder', 'c', 'done');").unwrap();
+        let s = Store::start(db).unwrap();
+        let all: Vec<_> = s.subjects().unwrap().into_iter().map(|b| (b.id, b.title, b.first, b.last)).collect();
+        assert_eq!(all, [(1, "quiet speakers".to_owned(), 1, 3), (2, "bees".to_owned(), 2, 2)]);
+        assert_eq!(s.add_task(Belongs::New, "x").unwrap(), (4, 3), "numbers are not used twice");
+    }
+
+    #[test]
+    fn subjects_split_join_and_go() {
+        let s = Store::in_memory().unwrap();
+        let (one, a) = s.add_task(Belongs::Unknown, "quiet speakers").unwrap();
+        s.finish_task(one, "They were at 20%.", "done").unwrap();
+        let (two, same) = s.add_task(Belongs::Unknown, "where is my bee essay").unwrap();
+        assert_eq!(same, a);
+        let (three, _) = s.add_task(Belongs::Unknown, "open the essay").unwrap();
+        assert_eq!(s.split_subject(one, None).unwrap(), None, "one starts there already");
+        let b = s.split_subject(two, Some(" Bee essay ")).unwrap().unwrap();
+        assert_eq!((s.subject_of(three).unwrap(), s.subjects().unwrap()[0].title.as_str()), (Some(b), "Bee essay"));
+        assert_eq!(s.current(two).unwrap().unwrap().0, a);
+        assert_eq!(s.current(i64::MAX).unwrap().unwrap().1.turns.len(), 2);
+        assert!(s.is_busy(b).unwrap() && !s.is_busy(a).unwrap());
+
+        let words = |w: &str| w.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let tasks = |w: &str, before| s.search_chat(&words(w), before, 5).unwrap().into_iter().map(|t| t.task).collect::<Vec<_>>();
+        assert_eq!(tasks("ESSAY bee", None), [two, three]);
+        assert_eq!(tasks("20%", None), [one]);
+        assert_eq!(tasks("essay", Some(two)), Vec::<i64>::new());
+
+        assert_eq!(s.join_subject(a).unwrap(), None);
+        assert_eq!(s.join_subject(b).unwrap(), Some(a));
+        assert_eq!(s.subjects().unwrap().len(), 1);
+        for t in [two, three] {
+            s.finish_task(t, "", "done").unwrap();
+        }
+        let c = s.split_subject(three, None).unwrap().unwrap();
+        let act = s.add_action(three, "Open it", "", Risk::Reversible, "done").unwrap();
+        assert_eq!(s.chat(Some(three + 1), 1).unwrap()[0].actions[0].id, act);
+        s.delete_chat(Some(c)).unwrap();
+        assert!(s.actions(9).unwrap().is_empty() && s.subject_title(c).unwrap().is_none());
+        assert_eq!(s.chat(None, 9).unwrap().len(), 2);
+        s.delete_chat(None).unwrap();
+        assert!(s.chat(None, 9).unwrap().is_empty() && s.subjects().unwrap().is_empty());
     }
 
     #[test]
@@ -406,7 +670,7 @@ mod tests {
     #[test]
     fn old_output_is_dropped_but_the_log_stays() {
         let s = Store::in_memory().unwrap();
-        let (task, _) = s.add_task(None, "x").unwrap();
+        let (task, _) = s.add_task(Belongs::New, "x").unwrap();
         let a = s.add_action(task, "Delete ~/a", "", Risk::Reversible, "waiting").unwrap();
         s.set_undo(a, &Undo::MoveBack { from: "/a".into(), to: "/b".into(), made_dirs: vec![] }).unwrap();
         s.finish_action(a, "done", "ok", "long output").unwrap();

@@ -1,6 +1,6 @@
 # Using Hotrod
 
-Type `hotrod` for a conversation, or `hotrod "your request"` for one thing. Write the way you would to a person. Ctrl-C stops the current task, and Ctrl-D leaves.
+Type `hotrod` to talk, or `hotrod "your request"` for one thing. Both are the same chat. Write the way you would to a person. Ctrl-C stops the current task, and Ctrl-D leaves.
 
 ## What to ask
 
@@ -13,12 +13,26 @@ Type `hotrod` for a conversation, or `hotrod "your request"` for one thing. Writ
 | Looking things up | "What's the latest PipeWire version?" "Will it rain in Bergen tomorrow?" "Which headphones are good for under 100 dollars?" |
 | Later | "Remember that my shop project uses pnpm." "What was I working on yesterday?" |
 
+## One chat, with bookmarks
+
+Everything you say is part of one chat. When you turn to something else, Hotrod sets a bookmark and starts there with a clear head. It can still look up what was said before: "What did we do about the sound last week?"
+
+| | |
+|---|---|
+| `hotrod bookmarks` | what you talked about, latest first |
+| `hotrod bookmarks 3` | read that part again |
+| `hotrod bookmarks continue 3` | go on with it, at the end of the chat |
+| `hotrod bookmarks add` | it missed that your latest message was about something new |
+| `hotrod bookmarks remove 3` | it was wrong about that. What was said joins the part before |
+| `hotrod bookmarks rename 3 Quiet speakers` | |
+| `hotrod chat search bees` | find something you or Hotrod said |
+
 ## When it asks
 
 Hotrod shows what it wants to do and waits. Answer in your own words:
 
 - **"yes"** allows this one thing.
-- **"yes for this conversation"** or **"always"** stops the question, where that is offered. It says what a wider yes would cover.
+- **"yes for this subject"** or **"always"** stops the question, where that is offered. It says what a wider yes would cover. A yes for the subject ends when you turn to something else, or after an hour of quiet.
 - **"no"** ends it. Hotrod does not try another way.
 - **"yes, but use the other folder"** changes the plan, and it asks again.
 
@@ -39,6 +53,7 @@ Some things are always asked: root commands, pushing, changes in dotted folders 
 | How your projects open | `hotrod projects` | `hotrod projects remove 3` |
 | Apps and project folders you used, for 14 days | `hotrod history` | `hotrod history clear`, or `pause` to stop |
 | Everything it did | `hotrod log` | `hotrod log clear`, which also ends undo |
+| Everything you said | `hotrod bookmarks` | `hotrod bookmarks delete 3`, or `hotrod chat clear` for all of it. The log of it goes too, and with it undo |
 
 All of it stays on your computer, in `~/.local/share/hotrod`.
 

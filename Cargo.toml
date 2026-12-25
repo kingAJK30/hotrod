@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The overlay needs GTK, which the service and the terminal client do without.
+default-members = ["crates/hotrod-core", "crates/hotrod-daemon", "crates/hotrod-client", "crates/hotrod-cli"]
 
 [workspace.package]
 version = "0.1.0"

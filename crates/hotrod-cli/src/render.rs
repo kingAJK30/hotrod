@@ -2,6 +2,7 @@
 
 use std::io::IsTerminal;
 
+use hotrod_client::diff::{Row, rows};
 use unicode_width::UnicodeWidthStr;
 
 const RESET: &str = "\x1b[0m";
@@ -194,83 +195,17 @@ fn visible(text: &str) -> usize {
     width + rest.width()
 }
 
-/// Whether a preview is a diff rather than a command or a sentence.
-pub fn is_diff(text: &str) -> bool {
-    (text.starts_with("--- ") && text.contains("\n+++ ")) || text.starts_with("diff ")
-}
-
-/// Draw one diff, or several that each start with a line of "diff" and the name. No line inside a diff starts that way.
+/// Draw a diff with line numbers. `most` limits the lines, for changes that need no decision.
 pub fn diff(text: &str, look: Look, most: Option<usize>) -> Vec<String> {
-    if !text.starts_with("diff ") {
-        return one_diff(text, look, most);
-    }
-    let mut parts: Vec<(&str, Vec<&str>)> = Vec::new();
-    for l in text.lines() {
-        match (l.strip_prefix("diff "), parts.last_mut()) {
-            (Some(name), _) => parts.push((name, vec![])),
-            (None, Some((_, lines))) => lines.push(l),
-            _ => {}
-        }
-    }
     let mut out = Vec::new();
-    for (name, lines) in parts {
-        let start = lines.iter().position(|l| l.starts_with("--- ")).unwrap_or(lines.len());
-        // What cannot be shown as a diff is said in words above it.
-        if start == lines.len() {
-            out.push(format!("  {}", look.paint("1", name)));
-        }
-        out.extend(lines[..start].iter().map(|l| format!("  {}", look.paint("33", l))));
-        if start < lines.len() {
-            out.extend(one_diff(&lines[start..].join("\n"), look, None));
-        }
-    }
-    cut(out, look, most)
-}
-
-/// Draw a unified diff with line numbers. `most` limits the lines, for changes that need no decision.
-fn one_diff(text: &str, look: Look, most: Option<usize>) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    let name = |l: &str| l[4..].split('\t').next().unwrap_or_default().to_owned();
-    let (from, to) = (name(lines[0]), name(lines[1]));
-    let body = &lines[2..];
-    let (added, removed) = (body.iter().filter(|l| l.starts_with('+')).count(), body.iter().filter(|l| l.starts_with('-')).count());
-    let title = match (from.as_str(), to.as_str()) {
-        ("/dev/null", _) => format!("{to}  new file"),
-        (_, "/dev/null") => format!("{from}  deleted"),
-        _ => to,
-    };
-    let mut out = vec![format!("  {}  {} {}", look.paint("1", &title), look.paint("32", &format!("+{added}")), look.paint("31", &format!("-{removed}")))];
-
-    let (mut old, mut new, mut i) = (0usize, 0usize, 0);
-    while i < body.len() {
-        let l = body[i];
-        if let Some(numbers) = l.strip_prefix("@@ -") {
-            let start = |t: Option<&str>| t.and_then(|t| t.split([',', ' ']).next()?.parse::<usize>().ok()).unwrap_or(1);
-            if i > 0 {
-                out.push(look.paint("2", "     ⋯"));
-            }
-            (old, new) = (start(Some(numbers)), start(numbers.split('+').nth(1)));
-            i += 1;
-        } else if l.starts_with(['-', '+']) {
-            let run = |at: usize, mark: char| body[at..].iter().take_while(|l| l.starts_with(mark)).count();
-            let minus = run(i, '-');
-            let plus = run(i + minus, '+');
-            let (gone, come) = (&body[i..i + minus], &body[i + minus..i + minus + plus]);
-            // Lines that pair up show which part of them changed.
-            let same = |n: usize| if minus == plus { changed(&gone[n][1..], &come[n][1..]) } else { None };
-            for (n, l) in gone.iter().enumerate() {
-                row(old + n, '-', &l[1..], same(n).map(|(a, b, _)| (a, b)), look, &mut out);
-            }
-            for (n, l) in come.iter().enumerate() {
-                row(new + n, '+', &l[1..], same(n).map(|(a, _, b)| (a, b)), look, &mut out);
-            }
-            (old, new, i) = (old + minus, new + plus, i + minus + plus);
-        } else if l.starts_with('\\') {
-            out.push(look.paint("2", "       (no line break at the end of the file)"));
-            i += 1;
-        } else {
-            row(new, ' ', l.get(1..).unwrap_or_default(), None, look, &mut out);
-            (old, new, i) = (old + 1, new + 1, i + 1);
+    for r in rows(text) {
+        match r {
+            Row::File { title, added, removed } => out.push(format!("  {}  {} {}", look.paint("1", &title), look.paint("32", &format!("+{added}")), look.paint("31", &format!("-{removed}")))),
+            Row::Name(n) => out.push(format!("  {}", look.paint("1", &n))),
+            Row::Note(n) => out.push(format!("  {}", look.paint("33", &n))),
+            Row::Gap => out.push(look.paint("2", "     ⋯")),
+            Row::NoLineBreak => out.push(look.paint("2", "       (no line break at the end of the file)")),
+            Row::Line { number, mark, text, strong } => row(number, mark, &text, strong, look, &mut out),
         }
     }
     cut(out, look, most)
@@ -297,14 +232,6 @@ fn written_diff(line: &str, look: Look, out: &mut Vec<String>) {
     let text = line.replace('\t', "→   ");
     let fill = if [ADDED.0, REMOVED.0].contains(&code) { look.width.saturating_sub(3 + text.width()) } else { 0 };
     out.push(format!("  {}", look.paint(code, &format!("{text}{}", " ".repeat(fill)))));
-}
-
-/// The characters that differ between two lines: where they start, and where they end in each. `None` if most of it does.
-fn changed(a: &str, b: &str) -> Option<(usize, usize, usize)> {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
-    ((start + end) * 3 >= a.len().max(b.len())).then_some((start, a.len() - end, b.len() - end))
 }
 
 fn row(number: usize, mark: char, text: &str, strong: Option<(usize, usize)>, look: Look, out: &mut Vec<String>) {
@@ -344,21 +271,11 @@ fn row(number: usize, mark: char, text: &str, strong: Option<(usize, usize)>, lo
     close(&mut line, used, true);
 }
 
-/// Shorten a command inside a summary, keeping what follows it, such as what it may change.
-pub fn short(summary: &str) -> String {
-    const MOST: usize = 70;
-    let flat = summary.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (Some(start), Some(end)) = (flat.find('`'), flat.rfind('`')) else { return flat };
-    if start == end || flat[start + 1..end].chars().count() <= MOST {
-        return flat;
-    }
-    let command: String = flat[start + 1..end].chars().take(MOST - 3).collect();
-    format!("{}`{}...{}", &flat[..start], command.trim_end(), &flat[end..])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hotrod_client::diff::is_diff;
+    use hotrod_client::short;
 
     const COLOR: Look = Look { color: true, width: 40 };
     const PLAIN: Look = Look { color: false, width: 40 };

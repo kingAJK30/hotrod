@@ -10,8 +10,8 @@ workspace = true
 [dependencies]
 anyhow = "1.0.105"
 futures-util = "0.3.34"
+hotrod-client = { version = "0.1.0", path = "../hotrod-client" }
 hotrod-core = { version = "0.1.0", path = "../hotrod-core" }
-reqwest = { version = "0.13.5", features = ["stream", "json"] }
 rustix = { version = "1.1.7", features = ["process", "termios"] }
 rustyline = "19.0.0"
 serde = { version = "1.0.230", features = ["derive"] }

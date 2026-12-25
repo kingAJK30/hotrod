@@ -1,0 +1,410 @@
+[
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "add a dark mode to orchard",
+  "same": false,
+  "ago": 3600
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "now commit it",
+  "same": true,
+  "ago": 72000
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "alright next thing, my keyboard layout keeps resetting",
+  "same": false,
+  "ago": 60
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "can yuo run them agian",
+  "same": true,
+  "ago": 60
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "ok and why is my computer so hot",
+  "same": false,
+  "ago": 60
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "what's the best rust library for dates",
+  "same": false,
+  "ago": 600
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "also can you check the weather",
+  "same": false,
+  "ago": 60
+ },
+ {
+  "title": "Failing test in orchard",
+  "turns": [
+   [
+    "the tests in orchard fail, fix them",
+    "The month in src/date.rs was off by one. I fixed it and all tests pass now."
+   ]
+  ],
+  "next": "and the tests in ~/shop?",
+  "same": false,
+  "ago": 60
+ },
+ {
+  "title": "Quiet speakers",
+  "turns": [
+   [
+    "why is my sound so quiet",
+    "Your speakers were at 20%. Do you want them louder?"
+   ],
+   [
+    "yes",
+    "They are at 60% now."
+   ]
+  ],
+  "next": "now it's too loud",
+  "same": true,
+  "ago": 18000
+ },
+ {
+  "title": "Quiet speakers",
+  "turns": [
+   [
+    "why is my sound so quiet",
+    "Your speakers were at 20%. Do you want them louder?"
+   ],
+   [
+    "yes",
+    "They are at 60% now."
+   ]
+  ],
+  "next": "it's quiet again",
+  "same": true,
+  "ago": 172800
+ },
+ {
+  "title": "Quiet speakers",
+  "turns": [
+   [
+    "why is my sound so quiet",
+    "Your speakers were at 20%. Do you want them louder?"
+   ],
+   [
+    "yes",
+    "They are at 60% now."
+   ]
+  ],
+  "next": "play some music",
+  "same": false,
+  "ago": 60
+ },
+ {
+  "title": "Quiet speakers",
+  "turns": [
+   [
+    "why is my sound so quiet",
+    "Your speakers were at 20%. Do you want them louder?"
+   ],
+   [
+    "yes",
+    "They are at 60% now."
+   ]
+  ],
+  "next": "ok now find my biology exam",
+  "same": false,
+  "ago": 60
+ },
+ {
+  "title": "Quiet speakers",
+  "turns": [
+   [
+    "why is my sound so quiet",
+    "Your speakers were at 20%. Do you want them louder?"
+   ],
+   [
+    "yes",
+    "They are at 60% now."
+   ]
+  ],
+  "next": "nvm",
+  "same": true,
+  "ago": 60
+ },
+ {
+  "title": "Quiet speakers",
+  "turns": [
+   [
+    "why is my sound so quiet",
+    "Your speakers were at 20%. Do you want them louder?"
+   ],
+   [
+    "yes",
+    "They are at 60% now."
+   ]
+  ],
+  "next": "how do i do that myself next time",
+  "same": true,
+  "ago": 120
+ },
+ {
+  "title": "Disk almost full",
+  "turns": [
+   [
+    "why is my disk full",
+    "~/Videos holds 310 GB and old Nix generations hold 90 GB."
+   ],
+   [
+    "delete the old generations",
+    "That needs your password. Go ahead?"
+   ],
+   [
+    "no",
+    "I left them."
+   ]
+  ],
+  "next": "what are the biggest videos",
+  "same": true,
+  "ago": 180
+ },
+ {
+  "title": "Disk almost full",
+  "turns": [
+   [
+    "why is my disk full",
+    "~/Videos holds 310 GB and old Nix generations hold 90 GB."
+   ],
+   [
+    "delete the old generations",
+    "That needs your password. Go ahead?"
+   ],
+   [
+    "no",
+    "I left them."
+   ]
+  ],
+  "next": "actually go ahead and delete them",
+  "same": true,
+  "ago": 600
+ },
+ {
+  "title": "Disk almost full",
+  "turns": [
+   [
+    "why is my disk full",
+    "~/Videos holds 310 GB and old Nix generations hold 90 GB."
+   ],
+   [
+    "delete the old generations",
+    "That needs your password. Go ahead?"
+   ],
+   [
+    "no",
+    "I left them."
+   ]
+  ],
+  "next": "how much ram do i have",
+  "same": false,
+  "ago": 60
+ },
+ {
+  "title": "Disk almost full",
+  "turns": [
+   [
+    "why is my disk full",
+    "~/Videos holds 310 GB and old Nix generations hold 90 GB."
+   ],
+   [
+    "delete the old generations",
+    "That needs your password. Go ahead?"
+   ],
+   [
+    "no",
+    "I left them."
+   ]
+  ],
+  "next": "it's full again",
+  "same": true,
+  "ago": 259200
+ },
+ {
+  "title": "Disk almost full",
+  "turns": [
+   [
+    "why is my disk full",
+    "~/Videos holds 310 GB and old Nix generations hold 90 GB."
+   ],
+   [
+    "delete the old generations",
+    "That needs your password. Go ahead?"
+   ],
+   [
+    "no",
+    "I left them."
+   ]
+  ],
+  "next": "what is a nix generation",
+  "same": true,
+  "ago": 60
+ },
+ {
+  "title": "Disk almost full",
+  "turns": [
+   [
+    "why is my disk full",
+    "~/Videos holds 310 GB and old Nix generations hold 90 GB."
+   ],
+   [
+    "delete the old generations",
+    "That needs your password. Go ahead?"
+   ],
+   [
+    "no",
+    "I left them."
+   ]
+  ],
+  "next": "back up my notes to the usb stick",
+  "same": false,
+  "ago": 60
+ },
+ {
+  "title": "Portfolio website",
+  "turns": [
+   [
+    "make me a simple portfolio page in ~/portfolio",
+    "I made ~/portfolio/index.html and style.css."
+   ]
+  ],
+  "next": "i want to host it online for free, where",
+  "same": true,
+  "ago": 1800
+ },
+ {
+  "title": "Portfolio website",
+  "turns": [
+   [
+    "make me a simple portfolio page in ~/portfolio",
+    "I made ~/portfolio/index.html and style.css."
+   ]
+  ],
+  "next": "make a page for my sister's bakery in ~/bakery",
+  "same": false,
+  "ago": 60
+ },
+ {
+  "title": "Portfolio website",
+  "turns": [
+   [
+    "make me a simple portfolio page in ~/portfolio",
+    "I made ~/portfolio/index.html and style.css."
+   ]
+  ],
+  "next": "which fonts would look nicer",
+  "same": true,
+  "ago": 60
+ },
+ {
+  "title": "Portfolio website",
+  "turns": [
+   [
+    "make me a simple portfolio page in ~/portfolio",
+    "I made ~/portfolio/index.html and style.css."
+   ]
+  ],
+  "next": "fix the css, the header overlaps",
+  "same": true,
+  "ago": 93600
+ },
+ {
+  "title": "Keeping up with sway",
+  "turns": [
+   [
+    "how do i make a window float in sway",
+    "Press Mod+Shift+Space."
+   ]
+  ],
+  "next": "and make it fullscreen?",
+  "same": true,
+  "ago": 60
+ },
+ {
+  "title": "Keeping up with sway",
+  "turns": [
+   [
+    "how do i make a window float in sway",
+    "Press Mod+Shift+Space."
+   ]
+  ],
+  "next": "how do i take a screenshot",
+  "same": false,
+  "ago": 60
+ },
+ {
+  "title": "Keeping up with sway",
+  "turns": [
+   [
+    "how do i make a window float in sway",
+    "Press Mod+Shift+Space."
+   ]
+  ],
+  "next": "can i do that for every pavucontrol window",
+  "same": true,
+  "ago": 60
+ },
+ {
+  "title": "Keeping up with sway",
+  "turns": [
+   [
+    "how do i make a window float in sway",
+    "Press Mod+Shift+Space."
+   ]
+  ],
+  "next": "whats the capital of peru",
+  "same": false,
+  "ago": 60
+ }
+]

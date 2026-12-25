@@ -130,6 +130,7 @@ impl Action {
             Action::Look { probe } => match probe {
                 Probe::Boot => "Check how long starting up took".into(),
                 Probe::Windows => "Look at the open windows".into(),
+                Probe::Chat { words } => format!("Search this chat for {}", words.join(", ")),
                 Probe::Activity { days } => format!("Look at which apps and projects you used in the last {days} days"),
                 Probe::Manual { page, about } if about.is_empty() => format!("Read the manual page {page}"),
                 Probe::Manual { page, about } => format!("Look up {about} in the manual page {page}"),

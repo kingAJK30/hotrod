@@ -36,12 +36,12 @@ code, out = shell(task.get("setup", ""))
 if code:
     sys.exit(f"setup failed: {out}")
 
-replies, asked, log, answer, stop, conversation = list(task.get("replies", [])), [], [], "", "", None
+replies, asked, log, answer, stop = list(task.get("replies", [])), [], [], "", ""
 start = time.time()
 prompts = task["prompt"] if isinstance(task["prompt"], list) else [task["prompt"]]
-for prompt in prompts:
-    new = json.load(request("POST", "tasks", {"text": prompt, "conversation": conversation}))
-    conversation = None if task.get("new_conversation") else new["conversation"]
+for n, prompt in enumerate(prompts):
+    fresh = n == 0 or task.get("new_subject", False)
+    new = json.load(request("POST", "tasks", {"text": prompt, "new_subject": fresh}))
     for line in request("GET", f"tasks/{new['task']}/events"):
         if not line.startswith(b"data:"):
             continue

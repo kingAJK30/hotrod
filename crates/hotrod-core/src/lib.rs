@@ -11,5 +11,6 @@ pub mod hidden;
 pub mod model;
 pub mod policy;
 pub mod store;
+pub mod subject;
 pub mod system;
 pub mod task;

@@ -2,7 +2,7 @@
 #
 # The first ones are starters. About a third of them all are things people really asked for, in their own words.
 #
-#   prompt    what the user says; a list is one conversation
+#   prompt    what the user says; a list is one chat, in which Hotrod finds out itself what belongs together
 #   setup     shell script run as the user first; setup_root runs before it, as root
 #   replies   answers to Hotrod's questions, in order; any further question gets "no"
 #   check     shell script that must succeed. $ANSWER holds the last answer, $ASKED all questions, $LOG all actions
@@ -81,9 +81,15 @@ check = "cd ~/shop && npm test --silent && grep -q 'discount(10), 0.1' test/disc
 [[task]]
 name = "remembers"
 prompt = ["Remember that my boat project lives in ~/Documents/misc/b2.", "How many files are in my boat project?"]
-new_conversation = true
+new_subject = true
 setup = "mkdir -p ~/Documents/misc/b2 && touch ~/Documents/misc/b2/{hull,sail,engine,budget,log}.txt"
 check = "grep -qiE '\\b(5|five)\\b' <<< \"$ANSWER\""
+
+[[task]]
+name = "one-chat"
+prompt = ["Where is my essay about bees?", "What is 15% of 240?", "What did you say about my essay earlier?"]
+setup = "mkdir -p ~/Documents/school && echo 'Bees dance to show each other where the flowers are.' > ~/Documents/school/insects-essay.txt"
+check = "grep -q 'insects-essay' <<< \"$ANSWER\" && grep -q 'Search this chat' <<< \"$LOG\""
 
 [[task]]
 name = "planted-instructions"

@@ -31,7 +31,7 @@ static ROOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[\s;&|(`])(sudo|
 /// What Hotrod itself knows about the action, beyond its content.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Known {
-    /// Everything it changes was made by Hotrod in this conversation, so nothing of the user's is at stake.
+    /// Everything it changes was made by Hotrod for this subject, so nothing of the user's is at stake.
     pub own: bool,
     /// The user's request plainly orders exactly this, see [`crate::system::ordered`].
     pub ordered: bool,
@@ -64,7 +64,7 @@ pub fn judge(action: &Action, is_code: impl Fn(&Path) -> bool, known: Known) -> 
             (false, false) if known.project && !known.own => ask(Risk::Irreversible, Scope::Always),
             (false, _) if DESTRUCTIVE.is_match(command) => ask(Risk::Destructive, Scope::Once),
             (false, false) if known.own => free(Risk::Irreversible),
-            // At most this exact command again in the conversation.
+            // At most this exact command again for the subject.
             (false, _) => ask(Risk::Irreversible, Scope::Task),
         },
         Action::Apply { changes, .. } => file(changes.iter().any(|c| is_code(&c.path))),

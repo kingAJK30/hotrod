@@ -52,8 +52,8 @@ If the model server is on another computer, your requests and any files Hotrod r
 - Saying "always" to a project's command lets it run its own commands without asking. That includes evaluating its Nix development shell, which is not sandboxed. Commands that use the network still ask.
 - Commits are shown before they are made, and `hotrod undo` takes them back until they are pushed. Pushing always asks, and never forces.
 - Keys, password stores, browser profiles and files such as `.env` are hidden from it.
-- Code and config changes show the exact diff and wait for your yes. An unclear reply is never a yes. "Yes for this conversation" or "always" covers the whole project folder; `hotrod rules` lists and removes what you allowed.
-- It does not ask about what you just ordered by name ("close firefox"), or about files it made itself in this conversation.
+- Code and config changes show the exact diff and wait for your yes. An unclear reply is never a yes. "Yes for this subject" or "always" covers the whole project folder; `hotrod rules` lists and removes what you allowed.
+- It does not ask about what you just ordered by name ("close firefox"), or about files it made itself for this subject.
 - Hotrod keeps which apps and project folders you used, and when, for 14 days, to guess how to open a project. Never window titles or contents. `hotrod history pause` stops it and `hotrod history clear` empties it.
 - The text index holds copies of your documents' text, in `~/.local/share/hotrod`, readable only by you.
 - Root commands need your yes and then your password, every time. They run outside the sandbox, and stopping the task does not stop them.
