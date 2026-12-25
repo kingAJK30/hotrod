@@ -34,7 +34,7 @@ const SITES: &[(&str, &str, &[&str])] = &[
     ("archwiki", "Linux programs, hardware and fixes", &["wiki.archlinux.org"]),
     ("nixos-wiki", "NixOS guides", &["wiki.nixos.org"]),
     ("nixos-forum", "NixOS problems others had", &["discourse.nixos.org"]),
-    ("versions", "the latest version of a program, by its package name", &["repology.org"]),
+    ("versions", "the latest version of a program, by its package name", &["repology.org", "release-monitoring.org"]),
     ("flathub", "Linux desktop apps", &["flathub.org"]),
     ("github", "open source projects", &["api.github.com", "github.com"]),
     ("mdn", "web development", &["developer.mozilla.org"]),
@@ -420,11 +420,26 @@ impl Sites {
         if name.is_empty() {
             bail!("give the name of the program");
         }
+        // Repology is slow or down at times, so it gets little time and then another source is asked.
+        let first = match tokio::time::timeout(Duration::from_secs(5), self.repology(&name)).await {
+            Ok(found) => found,
+            Err(_) => {
+                self.resting.lock().unwrap().insert("repology.org".into(), Instant::now() + REST);
+                Err(anyhow::anyhow!("it did not answer"))
+            }
+        };
+        match first {
+            Ok(found) if !found.is_empty() => Ok(found),
+            _ => Ok(releases(&self.json("https://release-monitoring.org/api/v2/projects/", &[("name", &name)]).await?)),
+        }
+    }
+
+    async fn repology(&self, name: &str) -> Result<Vec<Found>> {
         let exact = self.json(&format!("https://repology.org/api/v1/project/{name}"), &[]).await?;
         if list(&exact).next().is_some() {
-            return Ok(vec![version(&name, &exact)]);
+            return Ok(vec![version(name, &exact)]);
         }
-        let found = self.json("https://repology.org/api/v1/projects/", &[("search", &name)]).await?;
+        let found = self.json("https://repology.org/api/v1/projects/", &[("search", name)]).await?;
         let mut projects: Vec<(&String, &Value)> = found.as_object().into_iter().flatten().collect();
         projects.sort_by_key(|(_, p)| std::cmp::Reverse(list(p).count()));
         Ok(projects.into_iter().take(4).map(|(name, p)| version(name, p)).collect())
@@ -674,6 +689,18 @@ fn version(name: &str, packages: &Value) -> Found {
     Found::complete(name, format!("https://repology.org/project/{name}/versions"), text + &nix)
 }
 
+/// Programs called the same, from Fedora's release watcher. Libraries of a programming language come last.
+fn releases(found: &Value) -> Vec<Found> {
+    let mut all: Vec<&Value> = list(&found["items"]).collect();
+    all.sort_by_key(|p| !s(p, "ecosystem").starts_with("http"));
+    all.into_iter().filter_map(|p| {
+        // Its `version` may be a test version.
+        let newest = p["stable_versions"][0].as_str()?;
+        let kind = Some(s(p, "ecosystem")).filter(|e| !e.starts_with("http")).map_or(String::new(), |e| format!(" (the {e} package)"));
+        Some(Found::complete(s(p, "name") + &kind, format!("https://release-monitoring.org/project/{}/", p["id"]), format!("Newest stable version: {newest}\nHome page: {}", s(p, "homepage"))))
+    }).collect()
+}
+
 fn forecast(f: &Value) -> String {
     let sky = |code: &Value| match code.as_u64().unwrap_or(99) {
         0 => "clear",
@@ -720,6 +747,17 @@ mod tests {
         let a = json!({ "items": [{ "question_id": 1, "score": 9, "is_accepted": false, "body": "<p>no</p>" }, { "question_id": 1, "score": 3, "is_accepted": true, "body": "<p>Use <code>-j</code></p>" }] });
         let f = questions(&q, &a);
         assert_eq!((f[0].title.as_str(), f[0].text.as_str()), ("It's slow", "Best answer (3 votes):\nUse -j"));
+    }
+
+    #[test]
+    fn a_program_comes_before_a_library_of_the_same_name() {
+        let f = releases(&json!({ "items": [
+            { "id": 1, "name": "pipewire", "ecosystem": "crates.io", "homepage": "https://crates.io/crates/pipewire", "version": "0.10.1", "stable_versions": ["0.10.1"] },
+            { "id": 2, "name": "pipewire", "ecosystem": "https://pipewire.org", "homepage": "https://pipewire.org", "version": "1.7.0-rc1", "stable_versions": ["1.6.12", "1.6.11"] },
+            { "id": 3, "name": "pipewire", "ecosystem": "x", "homepage": "", "version": null, "stable_versions": [] },
+        ] }));
+        assert_eq!(f.iter().map(|f| f.title.as_str()).collect::<Vec<_>>(), ["pipewire", "pipewire (the crates.io package)"]);
+        assert!(f[0].text.contains("1.6.12") && !f[0].text.contains("rc1"));
     }
 
     #[test]

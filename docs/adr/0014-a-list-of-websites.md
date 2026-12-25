@@ -15,4 +15,5 @@ So Hotrod asks about 40 sources on a list, each in the way it offers itself: its
 - One yes covers the whole list, including opening pages on it.
 - A site that refuses is left alone for as long as it says, or five minutes, and the answer says so. A task may search five times.
 - **What may be on the list:** a site must allow the way it is used, in documentation for programs or in its robots.txt. That ruled out the IRS, Wirecutter and Reddit; Reddit searches open in the user's own browser instead. RTINGS now hides its results behind an account. PCMag refuses named AI crawlers but not other programs. If it extends that to all, it goes.
+- Program versions come from Repology, and from Fedora's release watcher (release-monitoring.org) when Repology does not answer within five seconds.
 - Stack Exchange allows about 300 requests a day without an account, and a search takes two or more.
