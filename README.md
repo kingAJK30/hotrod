@@ -64,4 +64,4 @@ Known limits: files are recognised as secret by their name and place, not by con
 
 Tasks live in [tests/tasks/tasks.toml](tests/tasks/tasks.toml). `HOTROD_ONLY="ram failing-test"` picks some, and `HOTROD_RUNS=5` repeats them.
 
-Licence: MIT.
+Licence: [MIT](LICENSE).
